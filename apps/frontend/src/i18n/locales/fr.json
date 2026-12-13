@@ -28,6 +28,29 @@
         "deleteArchivedFailed": "Impossible de supprimer la carte archivée."
   },
   "home": {
+    "invitationCenter": {
+      "badge": "Invitations",
+      "badgeAria": "Centre d'invitations, {count} en attente",
+      "title": "Invitations entrantes",
+      "refresh": "Actualiser",
+      "close": "Fermer",
+      "loading": "Chargement des invitations…",
+      "empty": "Aucune invitation en attente.",
+      "error": "Impossible de charger les invitations.",
+      "invitedBy": "Invité par {name}",
+      "invitedByEmail": "Invité par {email}",
+      "receivedAt": "Reçue le {value}",
+      "expiresAt": "Expire le {value}",
+      "accept": "Accepter",
+      "accepting": "Acceptation…",
+      "decline": "Refuser",
+      "declining": "Refus…",
+      "openTeam": "Ouvrir l'équipe",
+      "toast": {
+        "accepted": "Invitation acceptée pour « {title} »",
+        "declined": "Invitation refusée pour « {title} »"
+      }
+    },
     "guest": {
       "title": "Bienvenue sur Stratum",
       "subtitle": "Connectez-vous pour accéder à vos équipes, à vos tableaux fractals et à la navigation breadcrumb.",
@@ -714,6 +737,17 @@
         }
       },
       "backlog": {
+        "done": {
+          "archive": {
+            "title": "Archivage automatique",
+            "warning": "Archivage imminent",
+            "date": "Archivage prévu le {date}",
+            "extend": "Prolonger de {days} jours",
+            "extending": "Prolongation…",
+            "noCountdown": "Date indisponible.",
+            "disabled": "Archivage automatique désactivé."
+          }
+        },
         "title": "Cycle backlog",
         "tooltip": {
           "title": "Cycle automatique de revue",
@@ -1111,6 +1145,7 @@
           "hint": "Vous pouvez cumuler plusieurs priorités pour créer une vue intermédiaire."
         },
         "options": {
+          "info": "Ajuster les colonnes et les cartes visibles.",
           "title": "Options",
           "body": "Il y a l'option qui masque la colonne Done ou l'option qui n'affiche que les tâches qui ont un sous-kanban.",
           "hint": "Parfait pour préparer un comité de suivi sans bruit visuel."
@@ -1121,11 +1156,13 @@
           "hint": "Combinez avec la recherche texte pour préparer un lot de tâches ciblé."
         },
         "columns": {
+          "info": "Choisir une hauteur fixe ou automatique.",
           "title": "Hauteur des colonnes",
           "body": "Vous pouvez choisir entre voir la colonne en entier sur la même page et avoir un ascenseur pour faire monter descendre les tâches, ou alors avoir la colonne qui défile jusqu'en bas et là vous utilisez l'ascenseur du navigateur. Choisissez ce qui vous plaît le plus en présentation, chacun ses besoins.",
           "hint": "Adaptez la vue à vos habitudes : atelier en salle ou suivi quotidien."
         },
         "display": {
+          "info": "Choisir les informations visibles sur les cartes.",
           "title": "Détails des cartes",
           "body": "Ici vous pouvez choisir d'afficher ou cacher des éléments sur les fiches des kanbans. Vous ne voulez pas voir l'identifiant de la tâche ? Hop, c'est possible de le cacher. Ou bien ne pas voir l'information effort ? Vous choisissez.",
           "hint": "Créez une vue épurée pour la direction ou détaillée pour l'équipe projet."

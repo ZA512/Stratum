@@ -20,7 +20,7 @@ import {
   deleteBoardColumn,
   fetchArchivedNodes,
   type UpdateBoardColumnInput,
-  fetchBoardDueSummary,
+
   type ArchivedBoardNode, type BoardNode, type ColumnBehaviorKey,
 } from '@/features/boards/boards-api';
 import {
@@ -40,6 +40,7 @@ import { DndContext, PointerSensor, useSensor, useSensors, DragEndEvent, closest
 import { arrayMove } from '@dnd-kit/sortable';
 import { ColumnList } from './ColumnList';
 import { BoardGanttView } from './BoardGanttView';
+import { countDue, dueSelection, useCivilDay } from './due-selection';
 import { BoardListView, COLUMN_LABELS, DEFAULT_LIST_FILTERS, type BoardListFilters } from './BoardListView';
 import {
   BoardReportView,
@@ -483,8 +484,11 @@ function TeamBoardPageInner(){
   const [listFilters, setListFilters] = useState<BoardListFilters>(DEFAULT_LIST_FILTERS);
   const [listFiltersHydrated, setListFiltersHydrated] = useState(false);
   const [reportFilters, setReportFilters] = useState<ReportViewFilters>(() => createDefaultReportFilters());
-  const [dueBadgeCount, setDueBadgeCount] = useState(0);
-  const [dueBadgeLoading, setDueBadgeLoading] = useState(false);
+  const day = useCivilDay();
+  const dueBadgeCount = useMemo(()=>countDue(board?.treeNodes ?? [],day),[board?.treeNodes,day]);
+  const [dueBoard,setDueBoard] = useState<string|null>(null);
+  const dueMode = boardView==='list' && Boolean(board && dueBoard===board.id);
+  useEffect(()=>{ if(!dueMode) setDueBoard(null); },[dueMode]);
   const [mindmapLayoutMode, setMindmapLayoutMode] = useState<MindmapLayoutMode>('horizontal');
   const [mindmapOrganicMode, setMindmapOrganicMode] = useState(true);
 
@@ -525,12 +529,6 @@ function TeamBoardPageInner(){
   }, [accessToken]);
 
   const pendingInvitationsCount = invitations.filter(inv => inv.status === 'PENDING').length;
-  const dueBadgeCacheKey = teamId && board?.id
-    ? `stratum:team:${teamId}:due-badge:${board.id}`
-    : null;
-  const dueBadgeRangeDays = 0;
-  const dueBadgeTtlMs = 5 * 60 * 1000;
-
   const listFiltersStorageKey = teamId ? `stratum:team:${teamId}:list-filters` : null;
   const reportFiltersStorageKey = board?.id ? `stratum:board:${board.id}:report-ui:v2` : null;
 
@@ -663,93 +661,11 @@ function TeamBoardPageInner(){
     }
   }, [board?.id, mindmapLayoutMode, mindmapOrganicMode]);
 
-  useEffect(() => {
-    if (!board || !accessToken || !dueBadgeCacheKey) {
-      setDueBadgeCount(0);
-      return;
-    }
-    let cancelled = false;
-    let hasFreshCache = false;
-
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = window.localStorage.getItem(dueBadgeCacheKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as { count?: number; updatedAt?: string };
-          const updatedAt = parsed.updatedAt ? new Date(parsed.updatedAt).getTime() : null;
-          if (typeof parsed.count === 'number' && updatedAt && Date.now() - updatedAt < dueBadgeTtlMs) {
-            setDueBadgeCount(parsed.count);
-            hasFreshCache = true;
-          }
-        }
-      } catch {
-        // ignore cache errors
-      }
-    }
-
-    const refreshDueBadge = async () => {
-      setDueBadgeLoading(true);
-      try {
-        const summary = await fetchBoardDueSummary(
-          board.id,
-          { rangeDays: dueBadgeRangeDays, includeDone: false },
-          accessToken,
-        );
-        const count = summary.overdue + summary.dueSoon;
-        if (!cancelled) {
-          setDueBadgeCount(count);
-          if (typeof window !== 'undefined') {
-            try {
-              window.localStorage.setItem(
-                dueBadgeCacheKey,
-                JSON.stringify({ count, updatedAt: new Date().toISOString() }),
-              );
-            } catch {
-              // ignore storage errors
-            }
-          }
-        }
-      } catch {
-        if (!cancelled && !hasFreshCache) {
-          setDueBadgeCount(0);
-        }
-      } finally {
-        if (!cancelled) {
-          setDueBadgeLoading(false);
-        }
-      }
-    };
-
-    if (!hasFreshCache) {
-      void refreshDueBadge();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [accessToken, board, dueBadgeCacheKey, dueBadgeRangeDays, dueBadgeTtlMs]);
-
-  const openDueListView = useCallback(() => {
+  const openDueListView = () => {
+    if (!board) return;
+    setDueBoard(board.id);
     setBoardView('list');
-    setListFilters((prev) => ({
-      ...prev,
-      renderMode: 'FLAT',
-      scope: 'SUBTREE',
-      includeDone: false,
-      contextMode: false,
-      chips: {
-        ...prev.chips,
-        overdue: false,
-        today: true,
-        week: false,
-      },
-      sort: {
-        field: 'priority',
-        direction: 'asc',
-      },
-      activeViewId: 'official:today',
-    }));
-  }, [setBoardView, setListFilters]);
+  };
 
   const loading = status==='loading' && !board;
   const detailLoading = status==='loading' && !!board;
@@ -2202,7 +2118,7 @@ function TeamBoardPageInner(){
               aria-label={tBoard('dueList.aria')}
             >
               <span className="material-symbols-outlined text-[20px]">event</span>
-              {!dueBadgeLoading && dueBadgeCount > 0 && (
+              {dueBadgeCount > 0 && (
                 <span className="absolute -top-1 -right-1 flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[10px] font-bold" style={{ background: 'var(--color-accent)', color: 'var(--color-accent-foreground)' }}>
                   {dueBadgeCount}
                 </span>
@@ -2253,9 +2169,14 @@ function TeamBoardPageInner(){
             isPushing ? '-translate-x-4 -translate-y-4 opacity-70' : 'translate-x-0 translate-y-0 opacity-100'
           }`}
         >
-        <BoardFilterBar
-          tasksCount={boardView === 'report' ? undefined : sharedShownTaskCount}
-          totalTasksCount={boardView === 'report' ? undefined : sharedTotalTaskCount}
+        {dueMode ? (
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <strong>En retard ou à échéance aujourd’hui · {board?.name} et sous-tableaux</strong>
+            <button type="button" className="app-button" onClick={()=>setDueBoard(null)}>Revenir aux filtres précédents</button>
+          </div>
+        ) : <BoardFilterBar
+          tasksCount={boardView === 'report' || boardView === 'list' ? undefined : sharedShownTaskCount}
+          totalTasksCount={boardView === 'report' || boardView === 'list' ? undefined : sharedTotalTaskCount}
           assigneeOptions={assigneeOptions}
           allAssignees={allAssignees}
           priorityOptions={priorityOptions}
@@ -2434,7 +2355,7 @@ function TeamBoardPageInner(){
               </>
             )
           }
-        />
+        />}
         {isAddingColumn && (
           <section className="grid gap-4">
             <div className="app-panel relative rounded-xl px-6 py-3 w-full">
@@ -2497,13 +2418,13 @@ function TeamBoardPageInner(){
                     className="flex min-h-8 items-center gap-2"
                   />
                 )}
-                <BoardActiveFilterChips
+                {!dueMode && <BoardActiveFilterChips
                   assigneeOptions={assigneeOptions}
                   priorityOptions={priorityOptions}
                   effortOptions={EFFORT_OPTIONS}
                   compact
                   maxVisible={10}
-                />
+                />}
               </div>
               <div className="app-segmented flex overflow-hidden rounded-full p-0.5 text-xs font-semibold">
                 <button
@@ -2756,7 +2677,9 @@ function TeamBoardPageInner(){
                 <BoardListView
                   rootBoard={board}
                   displayOptions={displayOptions}
-                  filters={listFilters}
+                  dueMode={dueMode}
+                  filters={dueMode ? {...DEFAULT_LIST_FILTERS,positionBoardId:board.id,contextMode:false,
+                    chips:{...DEFAULT_LIST_FILTERS.chips,...dueSelection}} : listFilters}
                   onFiltersChange={setListFilters}
                   onOpenTask={handleOpenCard}
                   onEditTask={handleEditCard}

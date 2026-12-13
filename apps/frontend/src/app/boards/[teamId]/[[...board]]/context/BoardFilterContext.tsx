@@ -208,7 +208,7 @@ export function BoardFilterContextProvider({
   }, []);
 
   const setHideDone = useCallback((value: boolean) => {
-    setFilters((prev) => ({ ...prev, hideDone: value }));
+    setFilters((prev) => ({ ...prev, hideDone: value, statusValues:value ? prev.statusValues.filter(s=>s!=='DONE') : prev.statusValues }));
   }, []);
 
   const setOnlyMine = useCallback((value: boolean) => {

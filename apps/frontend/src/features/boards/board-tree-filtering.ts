@@ -95,7 +95,7 @@ const matchesProductivity = (node: BoardTreeNode, presets: BoardFilterShape['pro
   const diffDays = due === null ? null : Math.round((due - now) / (24 * 60 * 60 * 1000));
   return presets.some((preset) => {
     if (preset === 'NO_DEADLINE') return due === null;
-    if (due === null) return false;
+    if (diffDays === null) return false;
     if (preset === 'TODAY') return diffDays === 0;
     if (preset === 'OVERDUE') return diffDays < 0;
     if (preset === 'NEXT_7_DAYS') return diffDays >= 0 && diffDays <= 7;

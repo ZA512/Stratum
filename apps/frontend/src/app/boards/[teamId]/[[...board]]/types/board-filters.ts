@@ -82,7 +82,7 @@ export const DEFAULT_SHARED_FILTERS: SharedBoardFilters = {
 };
 
 export function normalizeSharedBoardFilters(input: Partial<SharedBoardFilters> | null | undefined): SharedBoardFilters {
-  const activity = input?.activity ?? {};
+  const activity = input?.activity ?? DEFAULT_SHARED_FILTERS.activity;
   return {
     searchQuery: typeof input?.searchQuery === 'string' ? input.searchQuery : DEFAULT_SHARED_FILTERS.searchQuery,
     searchIncludeComments: Boolean(input?.searchIncludeComments),
@@ -149,7 +149,7 @@ export function normalizeSharedBoardFilters(input: Partial<SharedBoardFilters> |
             value === 'XXL',
         )
       : [],
-    hideDone: Boolean(input?.hideDone),
+    hideDone: Boolean(input?.hideDone) && !(Array.isArray(input?.statusValues) && input.statusValues.includes('DONE')),
     onlyMine: Boolean(input?.onlyMine),
   };
 }

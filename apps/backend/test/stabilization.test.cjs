@@ -300,3 +300,16 @@ test('an uncertain outcome is visible and never automatically replayed', async (
   assert.equal((await read(id)).blockedReminderLastSentAt, null);
   assert.equal(calls, 1);
 });
+test('badge and RACI share the same personal tree', async () => {
+  const { child, root, user } = await fixture();
+  const p = await child(),
+    id = await child(p);
+  for (const offset of [-2, -1, 0])
+    await patch(await child(p), { dueAt: date(offset) });
+  await db.nodeAssignment.create({
+    data: { nodeId: id, userId: user, role: 'A' },
+  });
+  const tree = (await boards.getBoardWithNodes(root, user)).treeNodes;
+  assert.deepEqual(tree.find((node) => node.id === id).assigneeIds, []);
+  assert.equal((await boards.getDueSummary(root, user)).total, 3);
+});

@@ -64,6 +64,7 @@ export function transformBoardToMindmapTree(
         const collapsed = isCollapsed(node.id, depth);
         const mindmapNode: MindmapNode = {
           id: node.id,
+          childBoardId: node.childBoardId,
           parentId,
           title: node.title,
           depth,

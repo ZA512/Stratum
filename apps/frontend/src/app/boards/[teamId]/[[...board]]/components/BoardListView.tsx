@@ -21,7 +21,8 @@ import { createNode, moveChildNode, updateNode } from "@/features/nodes/nodes-ap
 import { type ActivityLog, fetchNodeActivity } from "@/features/activity/activity-api";
 import { formatActivityMessage } from "@/features/activity/activity-formatter";
 import { useBoardFilters } from '../context/BoardFilterContext';
-import { UNASSIGNED_TOKEN } from '../types/board-filters';
+import {matchesDates,useCivilDay} from './due-selection';
+import {DEFAULT_SHARED_FILTERS, NO_EFFORT_TOKEN, UNASSIGNED_TOKEN } from '../types/board-filters';
 import { CardActionMenu, type CardActionMenuItem } from './CardActionMenu';
 import { EyeIcon, StackHierarchy } from './CardActionIcons';
 import type { CardDisplayOptions } from './types';
@@ -226,6 +227,7 @@ export type BoardOption = {
 };
 
 type BoardListViewProps = {
+  dueMode?:boolean;
   rootBoard: Board;
   displayOptions: CardDisplayOptions;
   filters: BoardListFilters;
@@ -809,6 +811,7 @@ export function BoardListViewQuickBar({
 }
 
 export function BoardListView({
+  dueMode=false,
   rootBoard,
   displayOptions,
   filters,
@@ -853,17 +856,13 @@ export function BoardListView({
   const [personalViews, setPersonalViews] = useState<PersonalView[]>([]);
   const [viewsHydrated, setViewsHydrated] = useState(false);
 
-  const rootBoardRef = useRef(rootBoard);
+  const generation=useRef(0);
   const rowsRef = useRef<ListRow[]>([]);
   const clickTimerRef = useRef<number | null>(null);
   const positionMenuRef = useRef<HTMLDivElement | null>(null);
   const columnsMenuRef = useRef<HTMLDivElement | null>(null);
   const viewsMenuRef = useRef<HTMLDivElement | null>(null);
   const viewsStorageKey = "stratum:list-personal-views:v2";
-
-  useEffect(() => {
-    rootBoardRef.current = rootBoard;
-  }, [rootBoard]);
 
   useEffect(() => {
     rowsRef.current = rows;
@@ -1124,9 +1123,10 @@ export function BoardListView({
   const loadHierarchy = useCallback(async () => {
     if (!accessToken) return;
 
+    const request=++generation.current;
     const fetchEntry = async (boardId: string): Promise<BoardHierarchyEntry | null> => {
       try {
-        const detail = (await fetchBoardDetail(boardId, accessToken)) ?? (boardId === rootBoardRef.current.id ? rootBoardRef.current : null);
+        const detail = boardId===rootBoard.id ? rootBoard : await fetchBoardDetail(boardId,accessToken);
         if (!detail) return null;
         const breadcrumb = await fetchNodeBreadcrumb(detail.nodeId, accessToken);
         return {
@@ -1150,18 +1150,17 @@ export function BoardListView({
         throw new Error("Impossible de charger la position actuelle.");
       }
 
+      if(request!==generation.current) return;
       setPositionEntry(entry);
 
       let scopeEntry = entry;
       if (normalizedFilters.scope === "ROOT") {
-        try {
-          const root = await fetchRootBoard(accessToken);
-          const rootEntry = await fetchEntry(root.id);
-          if (rootEntry) scopeEntry = rootEntry;
-        } catch {
-          scopeEntry = entry;
-        }
+        const root = await fetchRootBoard(accessToken);
+        const rootEntry = await fetchEntry(root.id);
+        if (!rootEntry) throw new Error('Racine indisponible.');
+        scopeEntry = rootEntry;
       }
+      if(request!==generation.current) return;
 
       const entries = [scopeEntry];
 
@@ -1183,11 +1182,13 @@ export function BoardListView({
       setExpandedIds(Array.from(parentIdsWithChildren));
       setDataRootBoardId(scopeEntry.board.id);
     } catch (loadError) {
+      if(request!==generation.current) return;
+      setRows([]);
       setError(loadError instanceof Error ? loadError.message : "Impossible de charger la vue liste.");
     } finally {
-      setLoading(false);
+      if(request===generation.current) setLoading(false);
     }
-  }, [accessToken, normalizedFilters.positionBoardId, normalizedFilters.scope, rootBoard.id]);
+  }, [accessToken, normalizedFilters.positionBoardId, normalizedFilters.scope, rootBoard]);
 
   useEffect(() => {
     if (!normalizedFilters.positionBoardId) {
@@ -1294,7 +1295,9 @@ export function BoardListView({
   const queryTokens = useMemo(() => parseQueryTokens(normalizedFilters.query.trim()), [normalizedFilters.query]);
 
   // Filtres partagés : apportés par BoardFilterContext (search, assignees, priorities, mine, hideDone)
-  const { filters: sharedFilters } = useBoardFilters();
+  const { filters: commonFilters, resetFilters:resetShared, setHideDone } = useBoardFilters();
+  const sharedFilters=dueMode ? DEFAULT_SHARED_FILTERS : commonFilters;
+  const day=useCivilDay();
   const sharedQueryTokens = useMemo(
     () => parseQueryTokens(sharedFilters.searchQuery.trim()),
     [sharedFilters.searchQuery],
@@ -1336,6 +1339,7 @@ export function BoardListView({
       sharedFilters.onlyMine ||
       sharedFilters.hideDone ||
       sharedFilters.assigneeIds.length > 0 ||
+      sharedFilters.efforts.length > 0 ||
       sharedFilters.priorities.length > 0 ||
       sharedFilters.statusValues.length > 0 ||
       sharedFilters.productivityPresets.length > 0 ||
@@ -1523,19 +1527,7 @@ export function BoardListView({
         if (!user?.id || !row.assigneeIds.includes(user.id)) return false;
       }
 
-      const dueDiff = getDueDiff(row.dueAt);
-
-      if (normalizedFilters.chips.overdue) {
-        if (dueDiff === null || dueDiff >= 0 || row.columnBehavior === "DONE") return false;
-      }
-
-      if (normalizedFilters.chips.today) {
-        if (dueDiff !== 0 || row.columnBehavior === "DONE") return false;
-      }
-
-      if (normalizedFilters.chips.week) {
-        if (dueDiff === null || dueDiff < 0 || dueDiff > endOfWeekDiff || row.columnBehavior === "DONE") return false;
-      }
+      if (!matchesDates(row.dueAt,row.columnBehavior,normalizedFilters.chips,day)) return false;
 
       if (blockedQuickActive) {
         const blocked = row.columnBehavior === "BLOCKED" || Boolean(row.blockedSince);
@@ -1553,7 +1545,8 @@ export function BoardListView({
     };
 
     return rows.filter((row) => {
-      if (!normalizedFilters.includeDone && row.columnBehavior === "DONE") {
+      if (!normalizedFilters.includeDone && !sharedFilters.statusValues.includes('DONE') &&
+          !normalizedFilters.advanced.behaviors.includes('DONE') && row.columnBehavior === "DONE") {
         return false;
       }
 
@@ -1573,6 +1566,7 @@ export function BoardListView({
         if (!matched) return false;
       }
 
+      if (sharedFilters.efforts.length && !sharedFilters.efforts.includes(row.effort ?? NO_EFFORT_TOKEN)) return false;
       if (sharedFilters.priorities.length > 0 && !sharedFilters.priorities.includes(row.priority as PriorityValue)) {
         return false;
       }
@@ -1619,7 +1613,7 @@ export function BoardListView({
 
       return true;
     });
-  }, [normalizedFilters, queryTokens, sharedFilters, sharedQueryTokens, rows, tBoard, user?.id]);
+  }, [day, normalizedFilters, queryTokens, sharedFilters, sharedQueryTokens, rows, tBoard, user?.id]);
 
   const filteredIdSet = useMemo(() => new Set(filteredRows.map((row) => row.id)), [filteredRows]);
 
@@ -1841,8 +1835,9 @@ export function BoardListView({
       },
       rootBoard.id,
     );
+    resetShared();
     onFiltersChange(next);
-  }, [normalizedFilters, onFiltersChange, rootBoard.id]);
+  }, [normalizedFilters, onFiltersChange, rootBoard.id, resetShared]);
 
   const mineChipActive = Boolean(
     normalizedFilters.chips.mine || (user?.id ? normalizedFilters.advanced.assigneeIds.includes(user.id) : false),
@@ -1867,7 +1862,7 @@ export function BoardListView({
     const currentBehaviors = normalizedFilters.advanced.behaviors;
     const hasBlockedBehavior = currentBehaviors.includes("BLOCKED");
     const willActivate = !blockedChipActive;
-    const nextBehaviors = willActivate
+    const nextBehaviors: ColumnBehaviorKey[] = willActivate
       ? hasBlockedBehavior
         ? currentBehaviors
         : [...currentBehaviors, "BLOCKED"]
@@ -2227,7 +2222,21 @@ export function BoardListView({
 
   return (
     <div className="space-y-6">
-      {headerActionsRoot ? createPortal(listHeaderActions, headerActionsRoot) : listHeaderActions}
+      {!dueMode && (headerActionsRoot ? createPortal(listHeaderActions, headerActionsRoot) : listHeaderActions)}
+      {!error && !showInitialLoading && <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+        <strong>{normalizedFilters.scope==='ROOT'?'Racine et sous-tableaux':positionPathLabel + (normalizedFilters.scope==='CURRENT'?' · tableau seul':' · avec sous-tableaux')}</strong>
+        <span>{filteredRows.length} résultat(s)</span>
+        {!dueMode && <>
+          <span>{sharedFilters.hideDone || (!normalizedFilters.includeDone && !sharedFilters.statusValues.includes('DONE') && !normalizedFilters.advanced.behaviors.includes('DONE')) ? 'Ouvertes' : 'Terminées incluses'}</span>
+          {normalizedFilters.chips.today && <span>Aujourd’hui</span>}
+          {normalizedFilters.chips.week && <span>Cette semaine</span>}
+          {normalizedFilters.chips.overdue && <span>En retard</span>}
+          {hasLocalActiveCriteria && <span>Filtres de liste actifs</span>}
+          <button type="button" className="underline" onClick={resetAllFilters}>Tout ouvert</button>
+        </>}
+      </div>}
+      {(sharedFilters.activity.period === 'CUSTOM' || (!sharedFilters.activity.period && sharedFilters.activity.types.length>0)) &&
+        <p role="status">Activité limitée aux 30 derniers jours. Pour une période antérieure, consulter Rapport.</p>}
 
       {notice && (
         <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">{notice}</div>
@@ -2238,7 +2247,7 @@ export function BoardListView({
       )}
 
       {error && (
-        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-6 text-sm text-rose-200">{error}</div>
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-6 text-sm text-rose-200" role="alert">Résultats indisponibles. {error} <button type="button" className="underline" onClick={()=>void loadHierarchy()}>Réessayer</button></div>
       )}
 
       {!error && !showInitialLoading && (
@@ -2437,7 +2446,7 @@ export function BoardListView({
                       <div className="mt-3 flex flex-wrap justify-center gap-2 text-xs">
                         <button
                           type="button"
-                          onClick={() => setFilters({ includeDone: true })}
+                          onClick={() => {setHideDone(false);setFilters({ includeDone: true });}}
                           className="rounded-full border border-white/15 px-3 py-1 text-muted transition hover:border-accent hover:text-foreground"
                         >
                           Inclure termine
@@ -2817,7 +2826,7 @@ export function BoardListView({
                           {row.childBoardId && (
                             <button
                               type="button"
-                              onClick={() => onOpenBoard(row.childBoardId)}
+                              onClick={() => row.childBoardId && onOpenBoard(row.childBoardId)}
                               className="inline-flex h-5 w-5 items-center justify-center text-muted/70 transition hover:text-foreground"
                               title="Ouvrir la sous-strate"
                               aria-label="Ouvrir la sous-strate"

@@ -1302,8 +1302,7 @@ export const BoardGanttView: React.FC<BoardGanttViewProps> = ({
               <div
                 key={`lane-row-${laneIndex}`}
                 className="pointer-events-none absolute left-0 right-0 border-b"
-                style={{ borderColor: 'var(--color-border-subtle)' }}
-                style={{ top: laneIndex * LANE_HEIGHT, height: LANE_HEIGHT }}
+                style={{ borderColor: 'var(--color-border-subtle)', top: laneIndex * LANE_HEIGHT, height: LANE_HEIGHT }}
               />
             ))}
             {days.map((day, index) => (

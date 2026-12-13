@@ -6,6 +6,7 @@ import type { ColumnBehaviorKey } from '@/features/boards/boards-api';
 
 /** Flattened node for the radial mindmap layout */
 export interface MindmapNode {
+  childBoardId?: string | null;
   id: string;
   parentId: string | null;
   title: string;

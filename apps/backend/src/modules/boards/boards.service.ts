@@ -781,6 +781,7 @@ export class BoardsService {
       nodes,
       userId,
       isOtherPersonalBoard,
+      board.columns,
     );
 
     const result = {
@@ -879,6 +880,11 @@ export class BoardsService {
     }>,
     userId?: string,
     placementsOnly = false,
+    columns: Array<{
+      id: string;
+      name: string;
+      behavior: { key: ColumnBehaviorKey };
+    }> = [],
   ): Promise<BoardTreeNodeDto[]> {
     const since = new Date(Date.now() - 30 * DAY_IN_MS);
     const prefix = `${boardNode.path}/`;
@@ -915,6 +921,7 @@ export class BoardsService {
         effort: true,
         blockedSince: true,
         assignments: {
+          where: { role: 'R' },
           select: {
             user: {
               select: {
@@ -946,6 +953,7 @@ export class BoardsService {
         comments: {
           select: {
             body: true,
+            createdAt: true,
           },
           orderBy: { createdAt: 'desc' },
         },
@@ -967,17 +975,19 @@ export class BoardsService {
     return rawTreeNodes.map((node) => {
       const override = topLevelOverride.get(node.id);
       const columnId = override?.columnId ?? node.columnId;
-      const assigneeIds = (override?.assignments ?? node.assignments)
+      const assigneeIds = node.assignments
         .map((entry) => entry.user?.id)
         .filter((value): value is string => Boolean(value));
-      const assigneeNames = (override?.assignments ?? node.assignments)
+      const assigneeNames = node.assignments
         .map((entry) => entry.user?.displayName)
         .filter((value): value is string => Boolean(value));
 
       const relativeDepth = override
         ? 0
         : Math.max(0, node.depth - boardNode.depth - 1);
-      const parentId = node.parentId;
+      const local =
+        override && columns.find((col) => col.id === override.columnId);
+      const parentId = local ? boardNode.id : node.parentId;
 
       return {
         id: node.id,
@@ -986,11 +996,14 @@ export class BoardsService {
         description: override?.description ?? node.description ?? null,
         parentId,
         depth: relativeDepth,
-        boardId: node.column?.board?.id ?? boardId,
-        boardName: node.column?.board?.node?.title ?? boardNode.title,
+        boardId: local ? boardId : (node.column?.board?.id ?? boardId),
+        boardName: local
+          ? boardNode.title
+          : (node.column?.board?.node?.title ?? boardNode.title),
         columnId: columnId ?? '',
-        columnName: node.column?.name ?? '',
+        columnName: local?.name ?? node.column?.name ?? '',
         columnBehaviorKey:
+          local?.behavior.key ??
           (node.column?.behavior
             ?.key as BoardTreeNodeDto['columnBehaviorKey']) ??
           ColumnBehaviorKey.BACKLOG,
@@ -1010,7 +1023,9 @@ export class BoardsService {
         commentBodies: node.comments
           .map((comment) => comment.body)
           .filter(Boolean),
-        hasRecentComment: node.comments.length > 0,
+        hasRecentComment: node.comments.some(
+          (c) => Date.now() - c.createdAt.getTime() < DAY_IN_MS,
+        ),
         blockedSince: toIsoDateTime(node.blockedSince),
         sharedPlacementLocked: Boolean(
           (override as { sharedPlacementLocked?: boolean } | undefined)
@@ -1050,99 +1065,23 @@ export class BoardsService {
     rangeDays: number;
     generatedAt: string;
   }> {
-    const prisma = this.prisma;
     const rangeDays = Math.max(0, Math.floor(options?.rangeDays ?? 0));
-    const includeDone = Boolean(options?.includeDone);
-
-    const board = await prisma.board.findUnique({
-      where: { id: boardId },
-      include: {
-        node: {
-          select: {
-            id: true,
-            path: true,
-          },
-        },
-      },
-    });
-
-    if (!board || !board.node) {
-      throw new NotFoundException('Board introuvable');
-    }
-
+    const { treeNodes } = await this.getBoardWithNodes(boardId, userId);
     const today = new Date();
-    const startToday = new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate(),
-    );
-    const prefix = `${board.node.path}/`;
-
-    const computeDiff = (dueAt: Date | null): number | null => {
-      if (!dueAt) return null;
-      const dueDate = new Date(dueAt);
-      if (Number.isNaN(dueDate.getTime())) return null;
-      const startDue = new Date(
-        dueDate.getFullYear(),
-        dueDate.getMonth(),
-        dueDate.getDate(),
-      );
-      return Math.round(
-        (startDue.getTime() - startToday.getTime()) / DAY_IN_MS,
-      );
-    };
-
-    let overdue = 0;
-    let dueSoon = 0;
-
-    if (await boardOwner(prisma, board).then((id) => id && id !== userId)) {
-      const placements = await prisma.sharedNodePlacement.findMany({
-        where: {
-          userId,
-          archivedAt: null,
-          node: {
-            path: { startsWith: prefix },
-          },
-        },
-        select: {
-          node: { select: { dueAt: true } },
-          column: { select: { behavior: { select: { key: true } } } },
-        },
-      });
-
-      for (const placement of placements) {
-        const behaviorKey = placement.column?.behavior?.key ?? null;
-        if (!includeDone && behaviorKey === ColumnBehaviorKey.DONE) {
-          continue;
-        }
-        const diff = computeDiff(placement.node?.dueAt ?? null);
-        if (diff === null) continue;
-        if (diff < 0) overdue += 1;
-        else if (diff <= rangeDays) dueSoon += 1;
-      }
-    } else {
-      const nodes = await prisma.node.findMany({
-        where: {
-          archivedAt: null,
-          dueAt: { not: null },
-          path: { startsWith: prefix },
-        },
-        select: {
-          dueAt: true,
-          column: { select: { behavior: { select: { key: true } } } },
-        },
-      });
-
-      for (const node of nodes) {
-        const behaviorKey = node.column?.behavior?.key ?? null;
-        if (!includeDone && behaviorKey === ColumnBehaviorKey.DONE) {
-          continue;
-        }
-        const diff = computeDiff(node.dueAt ?? null);
-        if (diff === null) continue;
-        if (diff < 0) overdue += 1;
-        else if (diff <= rangeDays) dueSoon += 1;
-      }
+    const day = (date: Date) =>
+      Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    let overdue = 0,
+      dueSoon = 0;
+    for (const node of treeNodes) {
+      if (
+        !node.dueAt ||
+        (!options?.includeDone &&
+          node.columnBehaviorKey === ColumnBehaviorKey.DONE)
+      )
+        continue;
+      const diff = (day(new Date(node.dueAt)) - day(today)) / DAY_IN_MS;
+      if (diff < 0) overdue++;
+      else if (diff <= rangeDays) dueSoon++;
     }
 
     const total = overdue + dueSoon;
