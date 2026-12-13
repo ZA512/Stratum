@@ -61,7 +61,9 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
             .filter((child) => child.parentId === n.id)
             .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
             .map((child) => {
-              const column = ctx.column.find((col) => col.id === child.columnId);
+              const column = ctx.column.find(
+                (col) => col.id === child.columnId,
+              );
               const behavior = column
                 ? ctx.columnBehavior.find((b) => b.id === column.behaviorId)
                 : null;
@@ -128,6 +130,8 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
         const idx = ctx.node.findIndex((node) => node.id === where.id);
         if (idx === -1) throw new Error('node not found');
         ctx.node[idx] = { ...ctx.node[idx], ...data };
+        if (data.column?.connect)
+          ctx.node[idx].columnId = data.column.connect.id;
         return ctx.node[idx];
       }),
       updateMany: jest.fn(async ({ where, data }) => {
@@ -149,20 +153,21 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
         });
         return { count };
       }),
-      count: jest.fn(async ({ where }) =>
-        ctx.node.filter((node) => {
-          const matchParent =
-            where.parentId === undefined || node.parentId === where.parentId;
-          const matchColumn =
-            where.columnId === undefined || node.columnId === where.columnId;
-          const matchArchived =
-            where.archivedAt === undefined
-              ? true
-              : where.archivedAt === null
-              ? node.archivedAt === null || node.archivedAt === undefined
-              : node.archivedAt === where.archivedAt;
-          return matchParent && matchColumn && matchArchived;
-        }).length,
+      count: jest.fn(
+        async ({ where }) =>
+          ctx.node.filter((node) => {
+            const matchParent =
+              where.parentId === undefined || node.parentId === where.parentId;
+            const matchColumn =
+              where.columnId === undefined || node.columnId === where.columnId;
+            const matchArchived =
+              where.archivedAt === undefined
+                ? true
+                : where.archivedAt === null
+                  ? node.archivedAt === null || node.archivedAt === undefined
+                  : node.archivedAt === where.archivedAt;
+            return matchParent && matchColumn && matchArchived;
+          }).length,
       ),
       findMany: jest.fn(async ({ where = {}, select, orderBy }) => {
         let results = ctx.node.filter((node) => {
@@ -186,8 +191,7 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
             where.blockedReminderIntervalDays?.not !== undefined &&
             where.blockedReminderIntervalDays?.not !== null
           ) {
-            if (node.blockedReminderIntervalDays === null)
-              return false;
+            if (node.blockedReminderIntervalDays === null) return false;
           }
           return true;
         });
@@ -296,7 +300,11 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
         return record;
       }),
     },
+    user: { findUnique: jest.fn(async () => null) },
     column: {
+      findMany: jest.fn(async ({ where }) =>
+        ctx.column.filter((c) => where.id.in.includes(c.id)),
+      ),
       create: jest.fn(async ({ data }) => {
         const record = {
           id: 'col-' + (ctx.column.length + 1),
@@ -320,13 +328,14 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
       }),
     },
     membership: {
-      findFirst: jest.fn(async ({ where }) =>
-        ctx.membership.find(
-          (membership) =>
-            membership.userId === where.userId &&
-            membership.teamId === where.teamId &&
-            membership.status === MembershipStatus.ACTIVE,
-        ) || null,
+      findFirst: jest.fn(
+        async ({ where }) =>
+          ctx.membership.find(
+            (membership) =>
+              membership.userId === where.userId &&
+              membership.teamId === where.teamId &&
+              membership.status === MembershipStatus.ACTIVE,
+          ) || null,
       ),
     },
   };
@@ -337,8 +346,8 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
 }
 
 describe('NodesService ensureBoard auto-create', () => {
-let service: NodesService;
-let mailService: { sendMail: jest.Mock };
+  let service: NodesService;
+  let mailService: { sendMail: jest.Mock };
   let activityService: { logActivity: jest.Mock };
   let eventLogService: { logNodeEvent: jest.Mock };
   let prisma: any;
@@ -346,7 +355,12 @@ let mailService: { sendMail: jest.Mock };
   beforeEach(async () => {
     prisma = createMockPrisma();
     // seed membership + parent node simple
-    prisma._ctx.membership.push({ id: 'm1', userId: 'u1', teamId: 't1', status: MembershipStatus.ACTIVE });
+    prisma._ctx.membership.push({
+      id: 'm1',
+      userId: 'u1',
+      teamId: 't1',
+      status: MembershipStatus.ACTIVE,
+    });
     prisma._ctx.node.push({
       id: 'parent-1',
       teamId: 't1',
@@ -395,20 +409,44 @@ let mailService: { sendMail: jest.Mock };
   });
 
   it('crée board + 4 colonnes lors de la première sous-tâche', async () => {
-    const detail = await service.createChildNode('parent-1', { title: 'Child A' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'Child A' } as any,
+      'u1',
+    );
     expect(prisma.board.create).toHaveBeenCalled();
     const cols = prisma._ctx.column;
     const behaviors = prisma._ctx.columnBehavior;
     expect(cols.length).toBe(4);
-    expect(behaviors.filter((b: any) => [ColumnBehaviorKey.BACKLOG, ColumnBehaviorKey.IN_PROGRESS, ColumnBehaviorKey.BLOCKED, ColumnBehaviorKey.DONE].includes(b.key)).length).toBe(4);
+    expect(
+      behaviors.filter((b: any) =>
+        [
+          ColumnBehaviorKey.BACKLOG,
+          ColumnBehaviorKey.IN_PROGRESS,
+          ColumnBehaviorKey.BLOCKED,
+          ColumnBehaviorKey.DONE,
+        ].includes(b.key),
+      ).length,
+    ).toBe(4);
     expect(detail.children.length).toBe(1);
   });
 
   it('ne recrée pas un second board/colonnes à la deuxième sous-tâche', async () => {
-    await service.createChildNode('parent-1', { title: 'Child A' } as any, 'u1');
-    const boardCreateCalls = (prisma.board.create as jest.Mock).mock.calls.length;
-    await service.createChildNode('parent-1', { title: 'Child B' } as any, 'u1');
-    expect((prisma.board.create as jest.Mock).mock.calls.length).toBe(boardCreateCalls);
+    await service.createChildNode(
+      'parent-1',
+      { title: 'Child A' } as any,
+      'u1',
+    );
+    const boardCreateCalls = (prisma.board.create as jest.Mock).mock.calls
+      .length;
+    await service.createChildNode(
+      'parent-1',
+      { title: 'Child B' } as any,
+      'u1',
+    );
+    expect((prisma.board.create as jest.Mock).mock.calls.length).toBe(
+      boardCreateCalls,
+    );
     expect(prisma._ctx.column.length).toBe(4);
   });
 
@@ -422,13 +460,19 @@ let mailService: { sendMail: jest.Mock };
     const childId = detail.children[detail.children.length - 1].id;
     const nodeRecord = ctx.node.find((n: any) => n.id === childId);
     expect(nodeRecord.metadata.workflow).toBeDefined();
-    expect(nodeRecord.metadata.workflow.backlog.lastKnownColumnId).toBeDefined();
+    expect(
+      nodeRecord.metadata.workflow.backlog.lastKnownColumnId,
+    ).toBeDefined();
     expect(nodeRecord.metadata.workflow.backlog.nextReviewAt).toBeDefined();
     expect(nodeRecord.metadata.workflow.backlog.hiddenUntil).toBeNull();
   });
 
   it('toggleChildDone renseigne doneAt à la première complétion', async () => {
-    const detailAfterCreate = await service.createChildNode('parent-1', { title: 'Task 1' } as any, 'u1');
+    const detailAfterCreate = await service.createChildNode(
+      'parent-1',
+      { title: 'Task 1' } as any,
+      'u1',
+    );
     const childId = detailAfterCreate.children[0].id;
     const updated = await service.toggleChildDone('parent-1', childId, 'u1');
     const child = prisma._ctx.node.find((n: any) => n.id === childId);
@@ -438,16 +482,40 @@ let mailService: { sendMail: jest.Mock };
   it('moveChildNode vers IN_PROGRESS définit startedAt une seule fois', async () => {
     await service.createChildNode('parent-1', { title: 'Task 2' } as any, 'u1');
     const board = prisma._ctx.board[0];
-    const columns = prisma._ctx.column.filter((c: any) => c.boardId === board.id);
-    const backlogCol = columns.find((c: any) => prisma._ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === ColumnBehaviorKey.BACKLOG));
-    const progressCol = columns.find((c: any) => prisma._ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === ColumnBehaviorKey.IN_PROGRESS));
-    const child = prisma._ctx.node.find((n: any) => n.parentId === 'parent-1' && n.columnId === backlogCol.id);
-    await service.moveChildNode('parent-1', child.id, { targetColumnId: progressCol.id }, 'u1');
+    const columns = prisma._ctx.column.filter(
+      (c: any) => c.boardId === board.id,
+    );
+    const backlogCol = columns.find((c: any) =>
+      prisma._ctx.columnBehavior.find(
+        (b: any) =>
+          b.id === c.behaviorId && b.key === ColumnBehaviorKey.BACKLOG,
+      ),
+    );
+    const progressCol = columns.find((c: any) =>
+      prisma._ctx.columnBehavior.find(
+        (b: any) =>
+          b.id === c.behaviorId && b.key === ColumnBehaviorKey.IN_PROGRESS,
+      ),
+    );
+    const child = prisma._ctx.node.find(
+      (n: any) => n.parentId === 'parent-1' && n.columnId === backlogCol.id,
+    );
+    await service.moveChildNode(
+      'parent-1',
+      child.id,
+      { targetColumnId: progressCol.id },
+      'u1',
+    );
     const afterFirst = prisma._ctx.node.find((n: any) => n.id === child.id);
     const firstStartedAt = afterFirst.statusMetadata.startedAt;
     expect(firstStartedAt).toBeDefined();
     // Move to another position same column should not overwrite startedAt
-    await service.moveChildNode('parent-1', child.id, { targetColumnId: progressCol.id, position: 0 }, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      child.id,
+      { targetColumnId: progressCol.id, position: 0 },
+      'u1',
+    );
     const afterSecond = prisma._ctx.node.find((n: any) => n.id === child.id);
     expect(afterSecond.statusMetadata.startedAt).toBe(firstStartedAt);
   });
@@ -455,50 +523,104 @@ let mailService: { sendMail: jest.Mock };
   it('refuse creation si WIP backlog atteint', async () => {
     // Préparer parent avec board + colonnes simulées + wip backlog = 1
     // On simule en créant une première child puis en ajustant manuellement la limite backlog
-    const detail = await service.createChildNode('parent-1', { title: 'A' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'A' } as any,
+      'u1',
+    );
     const prismaCtx = (prisma as any)._ctx;
     const board = prismaCtx.board[0];
-    const backlogCol = prismaCtx.column.find((c: any) => prismaCtx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === ColumnBehaviorKey.BACKLOG));
+    const backlogCol = prismaCtx.column.find((c: any) =>
+      prismaCtx.columnBehavior.find(
+        (b: any) =>
+          b.id === c.behaviorId && b.key === ColumnBehaviorKey.BACKLOG,
+      ),
+    );
     backlogCol.wipLimit = 1; // forcer limite
-    await expect(service.createChildNode('parent-1', { title: 'B' } as any, 'u1')).rejects.toThrow(/WIP/);
+    await expect(
+      service.createChildNode('parent-1', { title: 'B' } as any, 'u1'),
+    ).rejects.toThrow(/WIP/);
   });
 
   it('refuse move vers colonne pleine', async () => {
     // créer deux tasks pour remplir IN_PROGRESS limite =1
     const ctx = (prisma as any)._ctx;
-    const detail = await service.createChildNode('parent-1', { title: 'Task A' } as any, 'u1');
-    const detail2 = await service.createChildNode('parent-1', { title: 'Task B' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'Task A' } as any,
+      'u1',
+    );
+    const detail2 = await service.createChildNode(
+      'parent-1',
+      { title: 'Task B' } as any,
+      'u1',
+    );
     const board = ctx.board[0];
     const columns = ctx.column.filter((c: any) => c.boardId === board.id);
-    const colBehavior = (col: any, key: ColumnBehaviorKey) => ctx.columnBehavior.find((b: any) => b.id === col.behaviorId && b.key === key);
-    const backlogCol = columns.find((c: any) => colBehavior(c, ColumnBehaviorKey.BACKLOG));
-    const progressCol = columns.find((c: any) => colBehavior(c, ColumnBehaviorKey.IN_PROGRESS));
+    const colBehavior = (col: any, key: ColumnBehaviorKey) =>
+      ctx.columnBehavior.find(
+        (b: any) => b.id === col.behaviorId && b.key === key,
+      );
+    const backlogCol = columns.find((c: any) =>
+      colBehavior(c, ColumnBehaviorKey.BACKLOG),
+    );
+    const progressCol = columns.find((c: any) =>
+      colBehavior(c, ColumnBehaviorKey.IN_PROGRESS),
+    );
     progressCol.wipLimit = 1;
     // Move first task to IN_PROGRESS OK
     const firstTask = ctx.node.find((n: any) => n.title === 'Task A');
-    await service.moveChildNode('parent-1', firstTask.id, { targetColumnId: progressCol.id }, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      firstTask.id,
+      { targetColumnId: progressCol.id },
+      'u1',
+    );
     // Attempt move second -> should fail
     const secondTask = ctx.node.find((n: any) => n.title === 'Task B');
-    await expect(service.moveChildNode('parent-1', secondTask.id, { targetColumnId: progressCol.id }, 'u1')).rejects.toThrow(/WIP/);
+    await expect(
+      service.moveChildNode(
+        'parent-1',
+        secondTask.id,
+        { targetColumnId: progressCol.id },
+        'u1',
+      ),
+    ).rejects.toThrow(/WIP/);
   });
 
   it('refuse de passer une tâche en DONE si des sous-tâches actives existent', async () => {
-    const detail = await service.createChildNode('parent-1', { title: 'Epic' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'Epic' } as any,
+      'u1',
+    );
     const epicId = detail.children[0].id;
     await service.createChildNode(epicId, { title: 'Sub A' } as any, 'u1');
-    await expect(service.toggleChildDone('parent-1', epicId, 'u1')).rejects.toThrow(/sous-tache/);
+    await expect(
+      service.toggleChildDone('parent-1', epicId, 'u1'),
+    ).rejects.toThrow(/sous-tache/);
   });
 
   it('autorise DONE quand toutes les sous-tâches sont terminées', async () => {
     const ctx = (prisma as any)._ctx;
-    const detail = await service.createChildNode('parent-1', { title: 'Feature' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'Feature' } as any,
+      'u1',
+    );
     const featureId = detail.children[0].id;
-    const subDetail = await service.createChildNode(featureId, { title: 'Sub task' } as any, 'u1');
+    const subDetail = await service.createChildNode(
+      featureId,
+      { title: 'Sub task' } as any,
+      'u1',
+    );
     const subId = subDetail.children[0].id;
     await service.toggleChildDone(featureId, subId, 'u1');
     await service.toggleChildDone('parent-1', featureId, 'u1');
     const doneColumn = ctx.column.find((c: any) =>
-      ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === ColumnBehaviorKey.DONE),
+      ctx.columnBehavior.find(
+        (b: any) => b.id === c.behaviorId && b.key === ColumnBehaviorKey.DONE,
+      ),
     );
     const featureNode = ctx.node.find((n: any) => n.id === featureId);
     expect(featureNode.columnId).toBe(doneColumn.id);
@@ -506,27 +628,49 @@ let mailService: { sendMail: jest.Mock };
 
   it('réinitialise les champs de blocage en quittant la colonne BLOQUE', async () => {
     const ctx = (prisma as any)._ctx;
-    const detail = await service.createChildNode('parent-1', { title: 'Blocked task' } as any, 'u1');
+    const detail = await service.createChildNode(
+      'parent-1',
+      { title: 'Blocked task' } as any,
+      'u1',
+    );
     const taskId = detail.children[0].id;
     const board = ctx.board[0];
     const columns = ctx.column.filter((c: any) => c.boardId === board.id);
     const findCol = (key: ColumnBehaviorKey) =>
-      columns.find((c: any) => ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === key));
+      columns.find((c: any) =>
+        ctx.columnBehavior.find(
+          (b: any) => b.id === c.behaviorId && b.key === key,
+        ),
+      );
     const blockedCol = findCol(ColumnBehaviorKey.BLOCKED);
     const backlogCol = findCol(ColumnBehaviorKey.BACKLOG);
-    await service.moveChildNode('parent-1', taskId, { targetColumnId: blockedCol.id }, 'u1');
-    await service.updateNode(taskId, {
-      blockedReason: 'Need info',
-      blockedReminderEmails: ['a@example.com', 'b@example.com'],
-      blockedReminderIntervalDays: 4,
-      blockedExpectedUnblockAt: new Date().toISOString(),
-    } as any, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      taskId,
+      { targetColumnId: blockedCol.id },
+      'u1',
+    );
+    await service.updateNode(
+      taskId,
+      {
+        blockedReason: 'Need info',
+        blockedReminderEmails: ['a@example.com', 'b@example.com'],
+        blockedReminderIntervalDays: 4,
+        blockedExpectedUnblockAt: new Date().toISOString(),
+      } as any,
+      'u1',
+    );
     let nodeRecord = ctx.node.find((n: any) => n.id === taskId);
     expect(Array.isArray(nodeRecord.blockedReminderEmails)).toBe(true);
     expect(nodeRecord.blockedReminderEmails.length).toBe(2);
     expect(nodeRecord.blockedSince).toBeInstanceOf(Date);
 
-    await service.moveChildNode('parent-1', taskId, { targetColumnId: backlogCol.id }, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      taskId,
+      { targetColumnId: backlogCol.id },
+      'u1',
+    );
     nodeRecord = ctx.node.find((n: any) => n.id === taskId);
     expect(nodeRecord.blockedReminderEmails).toEqual([]);
     expect(nodeRecord.blockedReminderIntervalDays).toBeNull();
@@ -554,7 +698,11 @@ let mailService: { sendMail: jest.Mock };
     expect(nodeRecord.metadata.workflow.backlog.hiddenUntil).toBe(snoozeUntil);
 
     const restartBaseline = Date.now();
-    await service.updateNode(childId, { backlogReviewRestart: true } as any, 'u1');
+    await service.updateNode(
+      childId,
+      { backlogReviewRestart: true } as any,
+      'u1',
+    );
     nodeRecord = ctx.node.find((n: any) => n.id === childId);
     expect(nodeRecord.metadata.workflow.backlog.hiddenUntil).toBeNull();
     const nextReviewTs = new Date(
@@ -584,7 +732,8 @@ let mailService: { sendMail: jest.Mock };
 
     const archivedNode = ctx.node.find((node: any) => node.id === childId);
     expect(archivedNode).toBeDefined();
-    const previousReview = archivedNode.metadata.workflow.backlog.reviewStartedAt;
+    const previousReview = '2023-12-01T00:00:00.000Z';
+    archivedNode.metadata.workflow.backlog.reviewStartedAt = previousReview;
 
     archivedNode.archivedAt = new Date('2024-01-01T00:00:00.000Z');
     archivedNode.columnId = backlogColumn.id;
@@ -625,8 +774,10 @@ let mailService: { sendMail: jest.Mock };
     );
     const childId = detail.children[detail.children.length - 1].id;
     const nodeRecord = ctx.node.find((n: any) => n.id === childId);
-    nodeRecord.metadata.workflow.backlog.nextReviewAt = '2025-01-01T00:00:00.000Z';
-    nodeRecord.metadata.workflow.backlog.lastInteractionAt = '2024-12-15T00:00:00.000Z';
+    nodeRecord.metadata.workflow.backlog.nextReviewAt =
+      '2025-01-01T00:00:00.000Z';
+    nodeRecord.metadata.workflow.backlog.lastInteractionAt =
+      '2024-12-15T00:00:00.000Z';
 
     const appendSpy = jest.spyOn(service as any, 'appendMailLog');
     const writeSpy = jest
@@ -636,9 +787,9 @@ let mailService: { sendMail: jest.Mock };
     await service.runWorkflowAutomation(new Date('2025-01-10T00:00:00.000Z'));
 
     const refreshed = ctx.node.find((n: any) => n.id === childId);
-    expect(new Date(refreshed.metadata.workflow.backlog.nextReviewAt).getTime()).toBeGreaterThan(
-      new Date('2025-01-10T00:00:00.000Z').getTime(),
-    );
+    expect(
+      new Date(refreshed.metadata.workflow.backlog.nextReviewAt).getTime(),
+    ).toBeGreaterThan(new Date('2025-01-10T00:00:00.000Z').getTime());
     expect(refreshed.metadata.workflow.backlog.lastReminderAt).toBeDefined();
     expect(appendSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -651,7 +802,7 @@ let mailService: { sendMail: jest.Mock };
     writeSpy.mockRestore();
   });
 
-  it('archive automatiquement un backlog dépassé', async () => {
+  it('conserve les cartes anciennes et poursuit les revues', async () => {
     const ctx = (prisma as any)._ctx;
     const detail = await service.createChildNode(
       'parent-1',
@@ -660,8 +811,10 @@ let mailService: { sendMail: jest.Mock };
     );
     const childId = detail.children[detail.children.length - 1].id;
     const nodeRecord = ctx.node.find((n: any) => n.id === childId);
-    nodeRecord.metadata.workflow.backlog.lastInteractionAt = '2024-08-01T00:00:00.000Z';
-    nodeRecord.metadata.workflow.backlog.nextReviewAt = '2024-08-15T00:00:00.000Z';
+    nodeRecord.metadata.workflow.backlog.lastInteractionAt =
+      '2024-08-01T00:00:00.000Z';
+    nodeRecord.metadata.workflow.backlog.nextReviewAt =
+      '2024-08-15T00:00:00.000Z';
 
     const appendSpy = jest.spyOn(service as any, 'appendMailLog');
     const writeSpy = jest
@@ -671,10 +824,10 @@ let mailService: { sendMail: jest.Mock };
     await service.runWorkflowAutomation(new Date('2024-12-01T00:00:00.000Z'));
 
     const refreshed = ctx.node.find((n: any) => n.id === childId);
-    expect(refreshed.archivedAt).toBeInstanceOf(Date);
+    expect(refreshed.archivedAt ?? null).toBeNull();
     expect(appendSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'backlog-auto-archive',
+        type: 'backlog-review-reminder',
         node: expect.objectContaining({ id: childId }),
       }),
     );
@@ -694,9 +847,18 @@ let mailService: { sendMail: jest.Mock };
     const board = ctx.board[0];
     const columns = ctx.column.filter((c: any) => c.boardId === board.id);
     const findCol = (key: ColumnBehaviorKey) =>
-      columns.find((c: any) => ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === key));
+      columns.find((c: any) =>
+        ctx.columnBehavior.find(
+          (b: any) => b.id === c.behaviorId && b.key === key,
+        ),
+      );
     const blockedCol = findCol(ColumnBehaviorKey.BLOCKED);
-    await service.moveChildNode('parent-1', taskId, { targetColumnId: blockedCol.id }, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      taskId,
+      { targetColumnId: blockedCol.id },
+      'u1',
+    );
     await service.updateNode(
       taskId,
       {
@@ -725,7 +887,7 @@ let mailService: { sendMail: jest.Mock };
     );
     expect(mailService.sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
-        subject: expect.stringContaining('Relance automatique'),
+        subject: expect.stringContaining('Relance blocage'),
       }),
     );
 
@@ -744,9 +906,18 @@ let mailService: { sendMail: jest.Mock };
     const board = ctx.board[0];
     const columns = ctx.column.filter((c: any) => c.boardId === board.id);
     const findCol = (key: ColumnBehaviorKey) =>
-      columns.find((c: any) => ctx.columnBehavior.find((b: any) => b.id === c.behaviorId && b.key === key));
+      columns.find((c: any) =>
+        ctx.columnBehavior.find(
+          (b: any) => b.id === c.behaviorId && b.key === key,
+        ),
+      );
     const blockedCol = findCol(ColumnBehaviorKey.BLOCKED);
-    await service.moveChildNode('parent-1', taskId, { targetColumnId: blockedCol.id }, 'u1');
+    await service.moveChildNode(
+      'parent-1',
+      taskId,
+      { targetColumnId: blockedCol.id },
+      'u1',
+    );
     await service.updateNode(
       taskId,
       {
@@ -779,5 +950,4 @@ let mailService: { sendMail: jest.Mock };
     appendSpy.mockRestore();
     writeSpy.mockRestore();
   });
-
 });

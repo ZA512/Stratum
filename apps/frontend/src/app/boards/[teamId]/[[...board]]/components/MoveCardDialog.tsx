@@ -19,7 +19,7 @@ type MoveConfirmAction = 'stay' | 'open';
 
 interface MoveCardDialogProps {
   teamId: string;
-  node: BoardNode;
+  node: Pick<BoardNode, 'id' | 'title'> & {columnId:string|null};
   currentBoardId: string;
   currentBoardNodeId?: string;
   currentBoardName?: string;
@@ -126,6 +126,7 @@ export function MoveCardDialog({
         ): Promise<NodeOption | null> => {
           try {
             const detail = await fetchBoardDetail(boardId, accessToken);
+            if (!detail) throw new Error('Tableau indisponible');
             if (cancelled) return null;
 
             // Collecter tous les nodes de toutes les colonnes
@@ -312,6 +313,7 @@ export function MoveCardDialog({
       (async () => {
         try {
           const detail = await fetchBoardDetail(selectedBoardId, accessToken);
+          if (!detail) throw new Error('Tableau indisponible');
           if (cancelled) return;
           setColumnsMap((prev) => ({ ...prev, [selectedBoardId]: detail.columns }));
           setSelectedColumnId((prev) => {
@@ -351,6 +353,7 @@ export function MoveCardDialog({
           
           // Charger les colonnes du nouveau board
           const detail = await fetchBoardDetail(newBoardId, accessToken);
+          if (!detail) throw new Error('Tableau indisponible');
           if (cancelled) return;
           
           // Mettre à jour le node dans l'arbre avec son nouveau boardId
@@ -507,8 +510,7 @@ export function MoveCardDialog({
               ? 'text-foreground'
               : 'text-muted/60 cursor-not-allowed'
           }`}
-          style={isSelected ? { background: 'var(--color-accent-soft)', color: 'var(--color-foreground)' } : canSelect ? undefined : undefined}
-          style={{ paddingLeft: `${8 + level * 16}px` }}
+          style={{ ...(isSelected ? { background: 'var(--color-accent-soft)', color: 'var(--color-foreground)' } : {}), paddingLeft: `${8 + level * 16}px` }}
         >
           {option.hasChildren ? (
             <span className="flex-shrink-0 w-4 h-4 flex items-center justify-center">

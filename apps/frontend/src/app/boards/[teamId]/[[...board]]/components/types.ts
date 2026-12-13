@@ -22,7 +22,6 @@ export type ColumnEditingValues = {
   wip: string;
   backlogReviewAfter: string;
   backlogReviewEvery: string;
-  backlogArchiveAfter: string;
   doneArchiveAfter: string;
   submitting: boolean;
   error: string | null;

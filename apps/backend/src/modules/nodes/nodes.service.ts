@@ -1,3 +1,4 @@
+import { workspaceOwner } from '../boards/board-owner';
 import {
   BadRequestException,
   ForbiddenException,
@@ -529,7 +530,7 @@ export class NodesService {
     // WIP limit (sur la colonne cible) avant creation
     if (column.wipLimit !== null) {
       const currentCount = await this.prisma.node.count({
-        where: { columnId: column.id },
+        where: { archivedAt: null, columnId: column.id },
       });
       if (currentCount >= column.wipLimit) {
         throw new ConflictException('Limite WIP atteinte pour cette colonne');
@@ -656,7 +657,11 @@ export class NodesService {
 
       if (backlogColumn.wipLimit !== null) {
         const currentCount = await tx.node.count({
-          where: { parentId: parent.id, columnId: backlogColumn.id },
+          where: {
+            archivedAt: null,
+            parentId: parent.id,
+            columnId: backlogColumn.id,
+          },
         });
         if (currentCount >= backlogColumn.wipLimit) {
           throw new ConflictException('Limite WIP atteinte (Backlog)');
@@ -875,7 +880,11 @@ export class NodesService {
       // WIP enforcement: si on change de colonne et que la cible a une limite
       if (!sameColumn && targetColumn.wipLimit !== null) {
         const currentCount = await tx.node.count({
-          where: { parentId: parent.id, columnId: targetColumn.id },
+          where: {
+            archivedAt: null,
+            parentId: parent.id,
+            columnId: targetColumn.id,
+          },
         });
         if (currentCount >= targetColumn.wipLimit) {
           throw new ConflictException(
@@ -1087,7 +1096,11 @@ export class NodesService {
 
       if (targetColumn.wipLimit !== null) {
         const count = await tx.node.count({
-          where: { parentId: board.node.id, columnId: targetColumn.id },
+          where: {
+            archivedAt: null,
+            parentId: board.node.id,
+            columnId: targetColumn.id,
+          },
         });
         if (count >= targetColumn.wipLimit) {
           throw new ConflictException(
@@ -1346,9 +1359,15 @@ export class NodesService {
     tx: Prisma.TransactionClient,
     parentId: string,
   ) {
-    // Récupère enfants pour calculer done/total (DONE = comportement DONE)
+    // Retain completed outcomes, exclude open withdrawals from active scope.
     const children = await tx.node.findMany({
-      where: { parentId },
+      where: {
+        parentId,
+        OR: [
+          { archivedAt: null },
+          { column: { behavior: { key: ColumnBehaviorKey.DONE } } },
+        ],
+      },
       select: {
         id: true,
         column: { select: { behavior: { select: { key: true } } } },
@@ -1576,7 +1595,6 @@ export class NodesService {
   ): Promise<NodeDto> {
     const node = await this.prisma.node.findUnique({ where: { id: nodeId } });
     if (!node) throw new NotFoundException();
-    await this.ensureUserCanWrite(node.teamId, userId);
 
     const placementArchiveTarget =
       dto.archivedAt !== undefined
@@ -1593,6 +1611,33 @@ export class NodesService {
     const shouldArchivePlacement = Boolean(
       dto.archivedAt !== undefined && placementArchiveTarget,
     );
+
+    if (
+      shouldArchivePlacement &&
+      Object.keys(dto).some(
+        (key) => key !== 'archivedAt' && Reflect.get(dto, key) !== undefined,
+      )
+    ) {
+      throw new BadRequestException('Modifier le placement séparément');
+    }
+    if (dto.archivedAt === undefined)
+      await this.ensureUserCanWrite(node.teamId, userId);
+    if (dto.archivedAt !== undefined && !shouldArchivePlacement) {
+      await this.ensureUserCanWrite(node.workspaceId ?? node.teamId, userId);
+      if (dto.archivedAt === null && node.archivedAt) {
+        if (
+          Object.keys(dto).some(
+            (key) =>
+              key !== 'archivedAt' && Reflect.get(dto, key) !== undefined,
+          )
+        ) {
+          throw new BadRequestException(
+            'Restaurer la carte avant de la modifier',
+          );
+        }
+        return this.restoreNode(nodeId, userId);
+      }
+    }
 
     if (
       dto.title === undefined &&
@@ -2149,12 +2194,9 @@ export class NodesService {
           }
           data.archivedAt = archivedAt;
 
-          // Save the column ID in metadata so archived nodes can be counted by column
           if (node.columnId) {
-            const workflowMeta = metadata.workflow || {};
-            workflowMeta.lastKnownColumnId = node.columnId;
-            metadata.workflow = workflowMeta;
-            metadataChanged = true;
+            workflowRaw.backlog.lastKnownColumnId = node.columnId;
+            workflowChanged = true;
           }
         }
       }
@@ -2190,21 +2232,25 @@ export class NodesService {
     const shouldUpdateNode =
       shouldUpdateAssignments || Object.keys(data).length > 0;
 
-    const updated = shouldUpdateNode
-      ? shouldUpdateAssignments
-        ? await this.prisma.$transaction(async (tx) => {
-            const nodeUpdate = await tx.node.update({
-              where: { id: nodeId },
-              data,
-            });
+    const archiveSource = !shouldArchivePlacement && Boolean(dto.archivedAt);
+    const updated = !shouldUpdateNode
+      ? node
+      : await this.prisma.$transaction(async (tx) => {
+          if (
+            archiveSource &&
+            (await this.countIncompleteDescendants(tx, nodeId))
+          ) {
+            throw new ConflictException(
+              'Cette branche contient encore des cartes ouvertes',
+            );
+          }
+          const result = await tx.node.update({ where: { id: nodeId }, data });
+          if (shouldUpdateAssignments)
             await this.syncRaciAssignments(tx, nodeId, desiredRaci);
-            return nodeUpdate;
-          })
-        : await this.prisma.node.update({
-            where: { id: nodeId },
-            data,
-          })
-      : node;
+          if (archiveSource && node.parentId)
+            await this.recomputeParentProgress(tx, node.parentId);
+          return result;
+        });
 
     // Logs d'activité pour tous les changements de champs
     const activityPromises: Promise<void>[] = [];
@@ -2415,7 +2461,8 @@ export class NodesService {
 
     if (
       dto.billingStatus !== undefined &&
-      extractedMetadata.financials.billingStatus !== nextFinancials.billingStatus
+      extractedMetadata.financials.billingStatus !==
+        nextFinancials.billingStatus
     ) {
       logCanonicalNodeEvent('BILLING_STATUS_UPDATED', {
         oldValue: extractedMetadata.financials.billingStatus,
@@ -2435,7 +2482,8 @@ export class NodesService {
 
     if (
       dto.plannedBudget !== undefined &&
-      extractedMetadata.financials.plannedBudget !== nextFinancials.plannedBudget
+      extractedMetadata.financials.plannedBudget !==
+        nextFinancials.plannedBudget
     ) {
       logCanonicalNodeEvent('PLANNED_BUDGET_UPDATED', {
         oldValue: extractedMetadata.financials.plannedBudget,
@@ -2686,151 +2734,178 @@ export class NodesService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const freshNode = await tx.node.findUnique({
-        where: { id: nodeId },
-        select: {
-          id: true,
-          teamId: true,
-          workspaceId: true,
-          parentId: true,
-          columnId: true,
-          statusMetadata: true,
-          metadata: true,
-          archivedAt: true,
-        },
-      });
+    return this.prisma.$transaction(
+      async (tx) => {
+        const freshNode = await tx.node.findUnique({
+          where: { id: nodeId },
+          select: {
+            id: true,
+            teamId: true,
+            workspaceId: true,
+            parentId: true,
+            columnId: true,
+            statusMetadata: true,
+            metadata: true,
+            archivedAt: true,
+          },
+        });
 
-      if (!freshNode) {
-        throw new NotFoundException('Tâche introuvable');
-      }
+        if (!freshNode) {
+          throw new NotFoundException('Tâche introuvable');
+        }
 
-      if (!freshNode.archivedAt) {
-        throw new BadRequestException("La tâche n'est pas archivée");
-      }
+        if (!freshNode.archivedAt) {
+          throw new BadRequestException("La tâche n'est pas archivée");
+        }
 
-      if (!freshNode.parentId) {
-        throw new BadRequestException(
-          'Impossible de restaurer une tâche sans parent',
+        if (!freshNode.parentId) {
+          throw new BadRequestException(
+            'Impossible de restaurer une tâche sans parent',
+          );
+        }
+
+        const parent = await tx.node.findUnique({
+          where: { id: freshNode.parentId },
+          select: {
+            id: true,
+            teamId: true,
+            workspaceId: true,
+            archivedAt: true,
+            column: { select: { behavior: { select: { key: true } } } },
+          },
+        });
+
+        if (!parent) {
+          throw new NotFoundException('Parent introuvable');
+        }
+
+        const { columns } = await this.ensureBoardWithColumns(tx, parent);
+        const metadata = this.extractMetadata(
+          freshNode as unknown as NodeModel,
         );
-      }
+        const targetColumnId =
+          freshNode.columnId ?? metadata.workflow.backlog.lastKnownColumnId;
 
-      const parent = await tx.node.findUnique({
-        where: { id: freshNode.parentId },
-        select: { id: true, teamId: true, workspaceId: true },
-      });
+        if (!targetColumnId) {
+          throw new BadRequestException(
+            'Impossible de déterminer la colonne d’origine',
+          );
+        }
 
-      if (!parent) {
-        throw new NotFoundException('Parent introuvable');
-      }
-
-      const { columns } = await this.ensureBoardWithColumns(tx, parent);
-      const metadata = this.extractMetadata(freshNode as unknown as NodeModel);
-      const targetColumnId = metadata.workflow.backlog.lastKnownColumnId;
-
-      if (!targetColumnId) {
-        throw new BadRequestException(
-          'Impossible de déterminer la colonne d’origine',
+        const targetColumn = columns.find(
+          (column) => column.id === targetColumnId,
         );
-      }
 
-      const targetColumn = columns.find(
-        (column) => column.id === targetColumnId,
-      );
+        if (!targetColumn) {
+          throw new NotFoundException('Colonne cible introuvable');
+        }
 
-      if (!targetColumn) {
-        throw new NotFoundException('Colonne cible introuvable');
-      }
+        if (targetColumn.behavior.key === ColumnBehaviorKey.DONE) {
+          await this.ensureNodeCanEnterDone(tx, freshNode.id);
+        }
 
-      if (targetColumn.behavior.key === ColumnBehaviorKey.DONE) {
-        await this.ensureNodeCanEnterDone(tx, freshNode.id);
-      }
+        const siblings = await tx.node.findMany({
+          where: {
+            parentId: parent.id,
+            columnId: targetColumn.id,
+            archivedAt: null,
+          },
+          select: { id: true, position: true },
+          orderBy: { position: 'asc' },
+        });
 
-      const siblings = await tx.node.findMany({
-        where: {
-          parentId: parent.id,
-          columnId: targetColumn.id,
+        if (
+          parent.archivedAt ||
+          (parent.column?.behavior?.key === ColumnBehaviorKey.DONE &&
+            targetColumn.behavior.key !== ColumnBehaviorKey.DONE)
+        ) {
+          throw new ConflictException(
+            'Restaurer ou rouvrir le parent en premier',
+          );
+        }
+        if (
+          targetColumn.wipLimit != null &&
+          siblings.length >= targetColumn.wipLimit
+        ) {
+          throw new ConflictException('Limite WIP atteinte pour cette colonne');
+        }
+        const nextPosition = siblings.length;
+        const statusMeta: Record<string, unknown> =
+          normalizeJson(freshNode.statusMetadata) ?? {};
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const behaviorKey = targetColumn.behavior.key;
+
+        if (behaviorKey === ColumnBehaviorKey.IN_PROGRESS) {
+          if (!('startedAt' in statusMeta)) {
+            statusMeta.startedAt = nowIso;
+          }
+        } else if (behaviorKey === ColumnBehaviorKey.DONE) {
+          if (!('doneAt' in statusMeta)) {
+            statusMeta.doneAt = nowIso;
+          }
+          if (!('startedAt' in statusMeta)) {
+            statusMeta.startedAt = nowIso;
+          }
+        }
+
+        const previousBehavior =
+          metadata.workflow.backlog.lastKnownBehavior === behaviorKey
+            ? null
+            : metadata.workflow.backlog.lastKnownBehavior;
+
+        const blockedUpdate = this.buildBlockedTransitionUpdate(
+          previousBehavior,
+          behaviorKey,
+        );
+
+        const workflowUpdate = this.buildWorkflowTransitionUpdate(
+          freshNode as unknown as NodeModel,
+          targetColumn,
+          now,
+        );
+
+        const updateData: Prisma.NodeUpdateInput = {
           archivedAt: null,
-        },
-        select: { id: true, position: true },
-        orderBy: { position: 'asc' },
-      });
+          column: { connect: { id: targetColumn.id } },
+          position: nextPosition,
+          statusMetadata: statusMeta as Prisma.InputJsonValue,
+        };
 
-      const nextPosition = siblings.length;
-      const statusMeta: Record<string, unknown> =
-        normalizeJson(freshNode.statusMetadata) ?? {};
-      const now = new Date();
-      const nowIso = now.toISOString();
-      const behaviorKey = targetColumn.behavior.key;
+        Object.assign(updateData, blockedUpdate, workflowUpdate);
 
-      if (behaviorKey === ColumnBehaviorKey.IN_PROGRESS) {
-        if (!('startedAt' in statusMeta)) {
-          statusMeta.startedAt = nowIso;
-        }
-      } else if (behaviorKey === ColumnBehaviorKey.DONE) {
-        if (!('doneAt' in statusMeta)) {
-          statusMeta.doneAt = nowIso;
-        }
-        if (!('startedAt' in statusMeta)) {
-          statusMeta.startedAt = nowIso;
-        }
-      }
+        const updated = await tx.node.update({
+          where: { id: freshNode.id },
+          data: updateData,
+        });
 
-      const previousBehavior =
-        metadata.workflow.backlog.lastKnownBehavior === behaviorKey
-          ? null
-          : metadata.workflow.backlog.lastKnownBehavior;
+        await this.recomputeParentProgress(tx, parent.id);
 
-      const blockedUpdate = this.buildBlockedTransitionUpdate(
-        previousBehavior,
-        behaviorKey,
-      );
+        // Logger l'activité
+        await this.activityService.logActivity(
+          nodeId,
+          userId,
+          ActivityType.NODE_RESTORED,
+          {
+            columnId: targetColumn.id,
+            columnName: targetColumn.name,
+          },
+        );
 
-      const workflowUpdate = this.buildWorkflowTransitionUpdate(
-        freshNode as unknown as NodeModel,
-        targetColumn,
-        now,
-      );
+        await this.activityService.logActivity(
+          nodeId,
+          userId,
+          ActivityType.KANBAN_RESTORED,
+          {
+            columnId: targetColumn.id,
+            columnName: targetColumn.name,
+          },
+        );
 
-      const updateData: Prisma.NodeUpdateInput = {
-        archivedAt: null,
-        column: { connect: { id: targetColumn.id } },
-        position: nextPosition,
-        statusMetadata: statusMeta as Prisma.InputJsonValue,
-      };
-
-      Object.assign(updateData, blockedUpdate, workflowUpdate);
-
-      const updated = await tx.node.update({
-        where: { id: freshNode.id },
-        data: updateData,
-      });
-
-      await this.recomputeParentProgress(tx, parent.id);
-
-      // Logger l'activité
-      await this.activityService.logActivity(
-        nodeId,
-        userId,
-        ActivityType.NODE_RESTORED,
-        {
-          columnId: targetColumn.id,
-          columnName: targetColumn.name,
-        },
-      );
-
-      await this.activityService.logActivity(
-        nodeId,
-        userId,
-        ActivityType.KANBAN_RESTORED,
-        {
-          columnId: targetColumn.id,
-          columnName: targetColumn.name,
-        },
-      );
-
-      return this.mapNode(updated as unknown as NodeModel);
-    });
+        return this.mapNode(updated as unknown as NodeModel);
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   // Legacy checklist methods removed (deprecated endpoints now return 410 in controller)
@@ -2955,6 +3030,13 @@ export class NodesService {
     const node = await client.node.findUnique({
       where: { id: nodeId },
       include: {
+        column: {
+          select: {
+            boardId: true,
+            settings: true,
+            behavior: { select: { key: true } },
+          },
+        },
         assignments: {
           include: {
             user: {
@@ -3003,26 +3085,6 @@ export class NodesService {
 
     if (!node) {
       throw new NotFoundException();
-    }
-
-    // Auto-réparation: si aucune date d'interaction backlog n'existe, initialiser à createdAt
-    // pour garantir un point de départ au compteur d'auto-archivage.
-    const extracted = this.extractMetadata(node);
-    let patchedNode = node;
-    if (!extracted.workflow.backlog.lastInteractionAt) {
-      const createdIso =
-        node.createdAt instanceof Date
-          ? node.createdAt.toISOString()
-          : new Date().toISOString();
-      // Écrire dans le workflow en respectant la structure raw
-      extracted.workflowRaw.backlog.lastInteractionAt = createdIso as any;
-      // Mettre à jour en mémoire (évite un re-fetch volumineux)
-      const nextMetadata = extracted.raw as Prisma.InputJsonValue;
-      await client.node.update({
-        where: { id: node.id },
-        data: { metadata: nextMetadata },
-      });
-      patchedNode = { ...node, metadata: extracted.raw } as typeof node;
     }
 
     const assignmentsSource = node.assignments as Array<{
@@ -3105,7 +3167,14 @@ export class NodesService {
     );
 
     return {
-      ...this.mapNode(patchedNode),
+      ...this.mapNode(node),
+      columnBoardId: node.column?.boardId,
+      doneArchiveAfterDays:
+        node.column?.behavior.key === ColumnBehaviorKey.DONE
+          ? this.normalizeDoneSettings(
+              this.normalizeColumnSettings(node.column.settings),
+            ).archiveAfterDays
+          : null,
       assignments,
       children,
       summary,
@@ -3301,7 +3370,9 @@ export class NodesService {
       });
     } catch (error) {
       // Le logging des mails ne doit jamais bloquer la création du commentaire
-      this.logger.error(`Erreur lors de la simulation d'envoi de mail: ${error}`);
+      this.logger.error(
+        `Erreur lors de la simulation d'envoi de mail: ${error}`,
+      );
     }
   }
 
@@ -4899,7 +4970,7 @@ export class NodesService {
     await this.ensureUserCanWrite(comment.node.teamId, userId);
     if (comment.authorId !== userId) {
       throw new ForbiddenException(
-        'Seul l\'auteur peut modifier ce commentaire',
+        "Seul l'auteur peut modifier ce commentaire",
       );
     }
 
@@ -5013,7 +5084,7 @@ export class NodesService {
     await this.ensureUserCanWrite(comment.node.teamId, userId);
     if (comment.authorId !== userId) {
       throw new ForbiddenException(
-        'Seul l\'auteur peut supprimer ce commentaire',
+        "Seul l'auteur peut supprimer ce commentaire",
       );
     }
 
@@ -5042,23 +5113,27 @@ export class NodesService {
     nodeId: string,
     userId?: string,
   ): Promise<NodeChildBoardDto[]> {
-    // Nouveau: on ne se base plus sur le type mais sur la présence d'un board
+    const parent = await this.prisma.node.findUniqueOrThrow({
+      where: { id: nodeId },
+    });
+    const owner = await workspaceOwner(this.prisma, parent);
+    if (owner && owner !== userId) return [];
     const rawBoards = await this.prisma.board.findMany({
-      where: { node: { parentId: nodeId } },
+      where: {
+        node: {
+          parentId: nodeId,
+          workspaceId: parent.workspaceId,
+          archivedAt: null,
+        },
+        OR: [{ ownerUserId: null }, { ownerUserId: userId ?? null }],
+      },
       select: {
         id: true,
         node: { select: { id: true, title: true, position: true } },
       },
       orderBy: { node: { position: 'asc' } },
     });
-    // Filtrer si personal et non propriétaire (si info isPersonal disponible via cast)
-    const boards = rawBoards.filter((b: any) => {
-      if (b.isPersonal && b.ownerUserId && userId && b.ownerUserId !== userId) {
-        return false;
-      }
-      return true;
-    });
-    return boards.map((b: any) => ({
+    return rawBoards.map((b) => ({
       nodeId: b.node.id,
       boardId: b.id,
       name: b.node.title,
@@ -6072,12 +6147,16 @@ export class NodesService {
     }
 
     const baseline =
-      baselineSource instanceof Date ? baselineSource : new Date(baselineSource);
+      baselineSource instanceof Date
+        ? baselineSource
+        : new Date(baselineSource);
     if (Number.isNaN(baseline.getTime())) {
       return null;
     }
 
-    return new Date(baseline.getTime() + intervalDays * DAY_IN_MS).toISOString();
+    return new Date(
+      baseline.getTime() + intervalDays * DAY_IN_MS,
+    ).toISOString();
   }
 
   private async recipientHasNodeAccess(
@@ -6105,7 +6184,9 @@ export class NodesService {
     }
 
     const metadata = this.extractMetadata(node as NodeModel);
-    if (metadata.share.collaborators.some((collab) => collab.userId === userId)) {
+    if (
+      metadata.share.collaborators.some((collab) => collab.userId === userId)
+    ) {
       return true;
     }
 
@@ -6220,7 +6301,11 @@ export class NodesService {
       intervalDays = null;
     } else {
       intervalDays = Number(dto.blockedReminderIntervalDays);
-      if (!Number.isInteger(intervalDays) || intervalDays < 1 || intervalDays > 365) {
+      if (
+        !Number.isInteger(intervalDays) ||
+        intervalDays < 1 ||
+        intervalDays > 365
+      ) {
         throw new BadRequestException(
           'blockedReminderIntervalDays invalide (1-365)',
         );
@@ -6366,57 +6451,6 @@ export class NodesService {
         (node as any).assignments ?? [],
       );
 
-      let archived = false;
-      if (backlogSettings.archiveAfterDays > 0) {
-        const interactionIso = backlogState.lastInteractionAt;
-        if (interactionIso) {
-          const interactionMs = Date.parse(interactionIso);
-          if (!Number.isNaN(interactionMs)) {
-            const archiveDeadline =
-              interactionMs + backlogSettings.archiveAfterDays * DAY_IN_MS;
-            if (archiveDeadline <= nowMs) {
-              backlogState.reviewStartedAt = null;
-              metadata.workflowRaw.backlog.reviewStartedAt = null;
-              backlogState.nextReviewAt = null;
-              metadata.workflowRaw.backlog.nextReviewAt = null;
-              backlogState.hiddenUntil = null;
-              metadata.workflowRaw.backlog.hiddenUntil = null;
-              backlogState.lastReminderAt = nowIso;
-              metadata.workflowRaw.backlog.lastReminderAt = nowIso;
-              backlogState.lastInteractionAt = nowIso;
-              metadata.workflowRaw.backlog.lastInteractionAt = nowIso;
-
-              await this.prisma.node.update({
-                where: { id: node.id },
-                data: {
-                  archivedAt: now,
-                  metadata: metadata.raw as Prisma.InputJsonValue,
-                },
-              });
-
-              await this.appendMailLog({
-                id: randomUUID(),
-                timestamp: nowIso,
-                type: 'backlog-auto-archive',
-                node: {
-                  id: node.id,
-                  title: node.title,
-                  parentId: node.parentId,
-                },
-                columnId: node.columnId,
-                archiveAfterDays: backlogSettings.archiveAfterDays,
-                recipients,
-              });
-              archived = true;
-            }
-          }
-        }
-      }
-
-      if (archived) {
-        continue;
-      }
-
       if (backlogState.hiddenUntil) {
         const hiddenUntilMs = Date.parse(backlogState.hiddenUntil);
         if (!Number.isNaN(hiddenUntilMs) && hiddenUntilMs > nowMs) {
@@ -6469,6 +6503,8 @@ export class NodesService {
       select: {
         id: true,
         title: true,
+        updatedAt: true,
+        column: { select: { settings: true } },
         parentId: true,
         columnId: true,
         metadata: true,
@@ -6498,13 +6534,30 @@ export class NodesService {
       metadata.workflow.done.archiveScheduledAt = null;
       metadata.workflowRaw.done.archiveScheduledAt = null;
 
-      await this.prisma.node.update({
-        where: { id: node.id },
-        data: {
-          archivedAt: now,
-          metadata: metadata.raw as Prisma.InputJsonValue,
+      if (
+        !this.normalizeDoneSettings(
+          this.normalizeColumnSettings(node.column?.settings ?? null),
+        ).archiveAfterDays
+      )
+        continue;
+      const archived = await this.prisma.$transaction(
+        async (tx) => {
+          if (await this.countIncompleteDescendants(tx, node.id)) return false;
+          const result = await tx.node.updateMany({
+            where: {
+              id: node.id,
+              updatedAt: node.updatedAt,
+              columnId: node.columnId,
+              archivedAt: null,
+              column: { behavior: { key: ColumnBehaviorKey.DONE } },
+            },
+            data: { archivedAt: now, metadata: metadata.raw },
+          });
+          return result.count === 1;
         },
-      });
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+      if (!archived) continue;
 
       const recipients = this.buildAssignmentRecipients(
         (node as any).assignments ?? [],
@@ -6615,6 +6668,15 @@ export class NodesService {
     }
   }
 
+  private async createChildBoard(tx: Prisma.TransactionClient, nodeId: string) {
+    const node = await tx.node.findUnique({ where: { id: nodeId } });
+    if (!node) throw new NotFoundException('Carte introuvable');
+    const ownerUserId = await workspaceOwner(tx, node);
+    return tx.board.create({
+      data: { nodeId, ownerUserId, isPersonal: Boolean(ownerUserId) },
+    });
+  }
+
   private async ensureBoardWithColumns(
     tx: Prisma.TransactionClient,
     parent: { id: string },
@@ -6635,7 +6697,7 @@ export class NodesService {
       },
     });
     if (!board) {
-      const created = await tx.board.create({ data: { nodeId: parent.id } });
+      const created = await this.createChildBoard(tx, parent.id);
       const behaviors = await this.ensureDefaultColumnBehaviors(tx);
       await this.createDefaultColumns(tx, created.id, behaviors);
       board = await tx.board.findUnique({
@@ -6754,7 +6816,7 @@ export class NodesService {
     const createdId = await this.prisma.$transaction(async (tx) => {
       let board = await tx.board.findUnique({ where: { nodeId: node.id } });
       if (!board) {
-        board = await tx.board.create({ data: { nodeId: node.id } });
+        board = await this.createChildBoard(tx, node.id);
         const behaviors = await this.ensureDefaultColumnBehaviors(tx);
         await this.createDefaultColumns(tx, board.id, behaviors);
       }

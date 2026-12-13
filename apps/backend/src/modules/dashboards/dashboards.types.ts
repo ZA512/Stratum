@@ -12,6 +12,8 @@ export interface DashboardRequest {
 }
 
 export interface BoardContext {
+  workspaceId?: string;
+  teamId?: string;
   id: string;
   nodeId: string;
   title: string;

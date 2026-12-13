@@ -1,0 +1,232 @@
+// Run only against an isolated, synthetic database. No application .env or SMTP.
+require('reflect-metadata');
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { PrismaClient } = require('@prisma/client');
+const { PrismaPg } = require('@prisma/adapter-pg');
+const host = process.env.STRATUM_TEST_SOCKET;
+assert.ok(host?.startsWith('/tmp/'), 'Private PostgreSQL test socket required');
+const db = new PrismaClient({
+  adapter: new PrismaPg({
+    host,
+    database: 'stratumtest',
+    port: 54875,
+    user: process.env.USER,
+  }),
+});
+after(() => db.$disconnect());
+function service(name, ...deps) {
+  const type =
+    name
+      .split('-')
+      .map((x) => x[0].toUpperCase() + x.slice(1))
+      .join('') + 'Service';
+  const module = name === 'event-log' ? 'activity' : name;
+  return new (require('../src/modules/' + module + '/' + name + '.service.ts')[
+    type
+  ])(db, ...deps);
+}
+const log = service('event-log');
+const activity = service('activity', { get: (_, fallback) => fallback }, log);
+const boards = service('boards'),
+  dashboards = service('dashboards'),
+  notes = service('quick-notes');
+const read = (id) => db.node.findUniqueOrThrow({ where: { id } });
+const patch = (id, data) => db.node.update({ where: { id }, data });
+const board = async (nodeId) =>
+  (await db.board.findUniqueOrThrow({ where: { nodeId } })).id;
+const date = (days) => new Date(Date.now() + days * 86400000);
+async function fixture() {
+  const user = (
+    await db.user.create({
+      data: { email: randomUUID() + '@example.invalid', displayName: 'Test' },
+    })
+  ).id;
+  const { boardId: root, rootNodeId: parent } =
+    await service('teams').bootstrapForUser(user);
+  const mail = { sendMail: async () => {} };
+  const nodes = service('nodes', mail, activity, log);
+  nodes.writeMailLog = async () => {};
+  const child = async (parentId = parent, title = randomUUID()) => {
+    await nodes.createChildNode(parentId, { title }, user);
+    return (await db.node.findFirstOrThrow({ where: { parentId, title } })).id;
+  };
+  const column = async (p, key) =>
+    (
+      await db.column.findFirstOrThrow({
+        where: { boardId: await board(p), behavior: { key } },
+      })
+    ).id;
+  const move = async (p, id, key) =>
+    nodes.moveChildNode(p, id, { targetColumnId: await column(p, key) }, user);
+  return { nodes, mail, user, root, parent, child, move, column };
+}
+test('old open domain and snoozed action survive automation', async () => {
+  const { nodes, child, user } = await fixture();
+  const domain = await child(),
+    leaf = await child(domain);
+  for (const id of [domain, leaf]) {
+    const { metadata } = await read(id);
+    metadata.workflow.backlog.lastInteractionAt = date(-61).toISOString();
+    metadata.workflow.backlog.hiddenUntil = date(5).toISOString();
+    await patch(id, { metadata, dueAt: date(3) });
+    await nodes.createNodeComment(id, { body: 'activité récente' }, user);
+  }
+  await nodes.runWorkflowAutomation(new Date());
+  for (const id of [domain, leaf])
+    assert.equal((await read(id)).archivedAt, null);
+  await assert.rejects(
+    nodes.updateNode(domain, { archivedAt: new Date().toISOString() }, user),
+    { status: 409 },
+  );
+});
+test('workspace owner and old nested boards, no foreign access', async () => {
+  const { nodes, child, user, root, column } = await fixture();
+  const a = await child(),
+    b = await child(a),
+    c = await child(b);
+  const id = await board(b);
+  assert.equal(
+    (await db.board.findUnique({ where: { id } })).ownerUserId,
+    user,
+  );
+  await db.board.update({
+    where: { id },
+    data: { ownerUserId: null, isPersonal: false },
+  });
+  await nodes.updateNode(c, { archivedAt: new Date().toISOString() }, user);
+  const col = await column(b, 'BACKLOG');
+  assert.deepEqual(
+    (await boards.listArchivedNodes(id, col, user)).map((x) => x.id),
+    [c],
+  );
+  const other = await fixture();
+  await assert.rejects(boards.listArchivedNodes(id, col, other.user), {
+    status: 403,
+  });
+  assert.equal(
+    (
+      await dashboards.resolveHierarchy(
+        await dashboards.loadBoardContext(root, user),
+      )
+    ).aggregated.length,
+    3,
+  );
+  assert.equal((await dashboards.loadBoardContext(id, user)).ownerUserId, user);
+});
+test('archived cards free WIP and both restoration paths check capacity', async () => {
+  const { nodes, child, user, parent, column, move } = await fixture();
+  const col = await column(parent, 'IN_PROGRESS');
+  const first = await nodes.createNode(
+    { title: 'standard', columnId: col },
+    user,
+  );
+  const next = await child();
+  await db.column.update({ where: { id: col }, data: { wipLimit: 1 } });
+  await nodes.updateNode(
+    first.id,
+    { archivedAt: new Date().toISOString() },
+    user,
+  );
+  await move(parent, next, 'IN_PROGRESS');
+  await assert.rejects(nodes.restoreNode(first.id, user), { status: 409 });
+  await assert.rejects(nodes.updateNode(first.id, { archivedAt: null }, user), {
+    status: 409,
+  });
+  await move(parent, next, 'BACKLOG');
+  await nodes.restoreNode(first.id, user);
+  assert.equal((await read(first.id)).archivedAt, null);
+});
+test('extend DONE using actual board and never shorten, no early archive', async () => {
+  const { nodes, child, user, parent, root, move } = await fixture();
+  const id = await child();
+  await move(parent, id, 'DONE');
+  const { metadata } = await read(id);
+  const completed = metadata.workflow.done.completedAt;
+  metadata.workflow.done.archiveScheduledAt = date(2).toISOString();
+  await patch(id, { metadata });
+  const other = await child();
+  await nodes.ensureBoardOnly(other, user);
+  await assert.rejects(
+    boards.resetBacklogArchiveCounter(await board(other), id, user),
+  );
+  await boards.resetBacklogArchiveCounter(root, id, user);
+  const done = (await read(id)).metadata.workflow.done;
+  assert.equal(done.completedAt, completed);
+  assert.ok(new Date(done.archiveScheduledAt) > date(29));
+  await nodes.runWorkflowAutomation(date(3));
+  assert.equal((await read(id)).archivedAt, null);
+  await nodes.runWorkflowAutomation(date(31));
+  assert.ok((await read(id)).archivedAt);
+});
+test('manual withdrawal, historical DONE and restoration under closed parent', async () => {
+  const { nodes, user, child, parent, move } = await fixture();
+  const project = await child(),
+    first = await child(project),
+    second = await child(project);
+  await move(project, first, 'DONE');
+  await nodes.updateNode(first, { archivedAt: new Date().toISOString() }, user);
+  assert.equal((await read(project)).progress, 50);
+  await nodes.updateNode(
+    second,
+    { archivedAt: new Date().toISOString() },
+    user,
+  );
+  assert.equal((await read(project)).progress, 100);
+  await move(parent, project, 'DONE');
+  await assert.rejects(nodes.updateNode(second, { archivedAt: null }, user), {
+    status: 409,
+  });
+});
+test('inactive DONE policy protects cards even with a stale deadline', async () => {
+  const { nodes, parent, child, move, column } = await fixture();
+  const id = await child();
+  await move(parent, id, 'DONE');
+  await db.column.update({
+    where: { id: await column(parent, 'DONE') },
+    data: { settings: { done: { archiveAfterDays: 0 } } },
+  });
+  await nodes.runWorkflowAutomation(date(32));
+  assert.equal((await read(id)).archivedAt, null);
+});
+test('guest can see and restore only a personal placement, not the source archive', async () => {
+  const { root, parent, user, child, column, nodes } = await fixture();
+  const guest = await fixture();
+  const mine = await child(),
+    hidden = await child();
+  const col = await column(parent, 'BACKLOG');
+  await nodes.updateNode(
+    hidden,
+    { archivedAt: new Date().toISOString() },
+    user,
+  );
+  const placement = await db.sharedNodePlacement.create({
+    data: {
+      nodeId: mine,
+      columnId: col,
+      userId: guest.user,
+      archivedAt: new Date(),
+    },
+  });
+  assert.deepEqual(
+    (await boards.listArchivedNodes(root, col, guest.user)).map((x) => x.id),
+    [mine],
+  );
+  await nodes.updateNode(mine, { archivedAt: null }, guest.user);
+  assert.equal((await read(mine)).archivedAt, null);
+  assert.deepEqual(
+    (await boards.getBoardWithNodes(root, guest.user)).treeNodes.map(
+      (n) => n.id,
+    ),
+    [mine],
+  );
+  await db.sharedNodePlacement.delete({ where: { id: placement.id } });
+  await assert.rejects(boards.listArchivedNodes(root, col, guest.user), {
+    status: 403,
+  });
+  assert.deepEqual(
+    (await boards.getBoardWithNodes(root, guest.user)).treeNodes,
+    [],
+  );
+});

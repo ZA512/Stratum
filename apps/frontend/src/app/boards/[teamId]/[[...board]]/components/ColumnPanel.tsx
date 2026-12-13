@@ -7,7 +7,7 @@ import { BEHAVIOR_COLOR_CLASSES } from './constants';
 import { AddCardForm } from './AddCardForm';
 import { BoardTaskCard } from './BoardTaskCard';
 import type { BoardNode, NodeChildBoard, ArchivedBoardNode } from '@/features/boards/boards-api';
-import { readBacklogSettings, readDoneSettings } from './settings-helpers';
+import { readDoneSettings } from './settings-helpers';
 import { useTranslation } from '@/i18n';
 import { HelpTooltip } from '@/components/ui/help-tooltip';
 
@@ -58,7 +58,6 @@ interface ColumnPanelProps {
       | 'wip'
       | 'backlogReviewAfter'
       | 'backlogReviewEvery'
-      | 'backlogArchiveAfter'
       | 'doneArchiveAfter',
     value: string,
   ) => void;
@@ -115,27 +114,17 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
     dragHandleRef?.(node);
   };
 
-  const backlogSnapshot =
-    column.behaviorKey === 'BACKLOG'
-      ? readBacklogSettings(column.settings ?? null)
-      : null;
   const doneSnapshot =
     column.behaviorKey === 'DONE'
       ? readDoneSettings(column.settings ?? null)
       : null;
 
   // Utiliser les valeurs par défaut si settings est null (colonne pas encore configurée)
-  const backlogArchiveAfter = backlogSnapshot?.archiveAfterDays ?? (column.behaviorKey === 'BACKLOG' ? 60 : null);
   const doneArchiveAfter = doneSnapshot?.archiveAfterDays ?? (column.behaviorKey === 'DONE' ? 30 : null);
 
   const archivedCount = column.badges?.archived ?? 0;
   const snoozedCount = column.badges?.snoozed ?? 0;
   const behaviorLabel = useMemo(() => tBoard(`behaviors.${column.behaviorKey}` as const), [tBoard, column.behaviorKey]);
-  const backlogArchiveDelay = backlogArchiveAfter == null ? null : backlogArchiveAfter;
-  const backlogArchiveBadge = backlogArchiveDelay == null ? '∞' : `${backlogArchiveDelay} j`;
-  const backlogArchiveTooltip = backlogArchiveDelay == null || backlogArchiveDelay === 0
-    ? tBoard('columns.archive.backlog.disabled')
-    : tBoard('columns.archive.backlog.enabled', { days: backlogArchiveDelay });
   const doneArchiveDelay = doneArchiveAfter ?? DONE_DEFAULTS.archiveAfterDays;
   const doneArchiveBadge = `J+${doneArchiveDelay}`;
   return (
@@ -237,12 +226,12 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
                 </div>
               )}
             </div>
-            {(column.behaviorKey === 'BACKLOG' || column.behaviorKey === 'DONE') && (
+            {column.behaviorKey === 'DONE' && doneArchiveDelay > 0 && (
               <div className="group relative">
                 <span className="app-badge flex items-center gap-1 rounded-full border border-dashed px-2.5 py-1 font-medium" role="status">
                   <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {column.behaviorKey === 'BACKLOG' ? backlogArchiveBadge : doneArchiveBadge}
+                    {doneArchiveBadge}
                   </span>
                 </span>
                 {helpMode && (
@@ -251,17 +240,8 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
                     style={{ transitionDelay: '150ms' }}
                   >
                     <div className="absolute -top-1 left-4 h-2 w-2 rotate-45 border-l border-t" style={{ borderColor: 'var(--color-border-subtle)', background: 'color-mix(in srgb, var(--color-background) 84%, var(--color-surface) 16%)' }} />
-                    {column.behaviorKey === 'BACKLOG' ? (
-                      <>
-                        <p>{backlogArchiveTooltip}</p>
-                        <p className="mt-1 text-[10px] text-[color:var(--color-foreground-faint)]">{tBoard('columns.archive.backlog.hint')}</p>
-                      </>
-                    ) : (
-                      <>
                         <p>{tBoard('columns.archive.done.tooltip', { days: doneArchiveDelay })}</p>
                         <p className="mt-1 text-[10px] text-[color:var(--color-foreground-faint)]">{tBoard('columns.archive.done.hint')}</p>
-                      </>
-                    )}
                   </div>
                 )}
               </div>
@@ -356,25 +336,6 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
               />
             </label>
           </HelpTooltip>
-          {column.behaviorKey === 'BACKLOG' && (
-            <HelpTooltip
-              helpMode={helpMode}
-              title={tBoard('help.columns.settings.backlogArchive.title')}
-              description={tBoard('help.columns.settings.backlogArchive.body')}
-              hint={tBoard('help.columns.settings.backlogArchive.hint')}
-              className="block"
-            >
-              <label className="text-xs text-muted">{tBoard('columns.form.backlogArchive')}
-                <input
-                  value={editingValues.backlogArchiveAfter}
-                  onChange={(e) => onFieldChange('backlogArchiveAfter', e.target.value)}
-                  placeholder={tBoard('columns.form.backlogArchivePlaceholder')}
-                  className="app-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
-                />
-                <p className="mt-1 text-[11px] text-[color:var(--color-foreground-faint)]">{tBoard('columns.form.backlogArchiveHint')}</p>
-              </label>
-            </HelpTooltip>
-          )}
           {column.behaviorKey === 'DONE' && (
             <HelpTooltip
               helpMode={helpMode}
@@ -415,7 +376,7 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
                 <button
                   key={node.id}
                   type="button"
-                  onClick={() => onOpenCard(node.id)}
+                  onClick={() => onOpenCardView(node.id)}
                   className="app-toolbar w-full rounded-xl p-3 text-left transition hover:border-accent/40 hover:bg-surface"
                 >
                   <p className="text-sm font-semibold">{node.shortId ? `#${node.shortId} ` : ''}{node.title}</p>

@@ -24,7 +24,6 @@ interface ColumnListProps {
       | 'wip'
       | 'backlogReviewAfter'
       | 'backlogReviewEvery'
-      | 'backlogArchiveAfter'
       | 'doneArchiveAfter',
     value: string,
   ) => void;
@@ -70,7 +69,6 @@ type ColumnListItemProps = {
       | 'wip'
       | 'backlogReviewAfter'
       | 'backlogReviewEvery'
-      | 'backlogArchiveAfter'
       | 'doneArchiveAfter',
     value: string,
   ) => void;
@@ -158,14 +156,11 @@ const ColumnListItem: React.FC<ColumnListItemProps> = ({
       archivedNodes={viewMode === 'archived' ? (archivedNodes || []) : []}
       viewMode={viewMode}
       isEditing={isEditing}
-      isFirst={index === 0}
-      isLast={index === total - 1}
       editingValues={isEditing ? editingValues : null}
       onRequestEdit={onRequestEdit}
       onCancelEdit={onCancelEdit}
       onSubmitEdit={onSubmitEdit}
       onFieldChange={onFieldChange}
-      onMove={(dir)=> onMoveColumn(column.id, dir)}
       onDelete={()=> onDeleteColumn(column.id)}
       onCreateCard={(title)=> onCreateCard(column.id, title)}
       onOpenCardView={onOpenCardView}
@@ -241,7 +236,6 @@ export function ColumnList(props: ColumnListProps){
               highlightedNodeId={props.highlightedNodeId}
               onShowArchived={props.onShowArchived}
               onShowSnoozed={props.onShowSnoozed}
-              snoozedColumnId={props.snoozedColumnId}
               viewMode={props.columnViewMode[column.id] ?? null}
               archivedNodes={props.archivedNodesByColumn[column.id]}
               helpMode={helpMode}

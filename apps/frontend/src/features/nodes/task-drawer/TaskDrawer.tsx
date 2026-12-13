@@ -17,7 +17,6 @@ import { useAuth } from '@/features/auth/auth-provider';
 import { useToast } from '@/components/toast/ToastProvider';
 import { useBoardUiSettings } from '@/features/boards/board-ui-settings';
 import { useBoardData } from '@/features/boards/board-data-provider';
-import type { ColumnBehaviorKey } from '@/features/boards/boards-api';
 import { MoveCardDialog } from '@/app/boards/[teamId]/[[...board]]/components/MoveCardDialog';
 import { fetchTeamMembers, type TeamMember } from '@/features/teams/team-members-api';
 import {
@@ -71,50 +70,6 @@ const EMAIL_LOCAL_ALLOWED_CHARS = new Set(
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-type ColumnLike = {
-  id: string;
-  behaviorKey: ColumnBehaviorKey | null;
-  settings?: Record<string, unknown> | null;
-};
-
-const findColumnById = (
-  columnId: string | null,
-  ...sources: Array<ColumnLike[] | undefined>
-): ColumnLike | null => {
-  if (!columnId) return null;
-  for (const columns of sources) {
-    const found = columns?.find((entry) => entry.id === columnId);
-    if (found) return found;
-  }
-  return null;
-};
-
-const extractArchiveAfterDays = (column: ColumnLike | null): number | null => {
-  if (!column) return null;
-  const settings = column.settings;
-  if (!isRecord(settings)) return null;
-  if (column.behaviorKey === 'BACKLOG') {
-    const backlog = settings.backlog;
-    if (isRecord(backlog)) {
-      const value = backlog.archiveAfterDays;
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        return value;
-      }
-    }
-  }
-  if (column.behaviorKey === 'DONE') {
-    const done = settings.done;
-    if (isRecord(done)) {
-      const value = done.archiveAfterDays;
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        return value;
-      }
-    }
-  }
-  const fallback = settings.archiveAfterDays;
-  return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : null;
-};
 
 const Skeleton: React.FC = () => (
   <div className="animate-pulse space-y-4">
@@ -484,52 +439,18 @@ export const TaskDrawer: React.FC = () => {
 
   const isBacklogCard = currentColumnBehavior === 'BACKLOG';
 
-  const backlogArchiveConfig = useMemo(() => {
-    if (!isBacklogCard || !detail) return null;
-    const column = findColumnById(detail.columnId, board?.columns, detail.board?.columns);
-    return extractArchiveAfterDays(column);
-  }, [isBacklogCard, detail, board]);
-
-  // Config archivage pour colonnes DONE (pas de snooze)
-  const doneArchiveConfig = useMemo(() => {
-    if (!detail) return null;
-    const column = findColumnById(detail.columnId, board?.columns, detail.board?.columns);
-    if (!column || column.behaviorKey !== 'DONE') return null;
-    return extractArchiveAfterDays(column);
-  }, [detail, board]);
+  const doneArchiveConfig = detail?.doneArchiveAfterDays || null;
 
   const snoozeCountdown = useMemo(
     () => describeSnoozeCountdown(backlogHiddenUntil),
     [backlogHiddenUntil, describeSnoozeCountdown],
   );
 
-  const archiveCountdown = useMemo(() => {
-    if (!isBacklogCard || !detail) return null;
-    const archiveAfterDays = backlogArchiveConfig;
-    if (archiveAfterDays === null) return null;
-    const maybeCreated = detail.createdAt ?? detail.doneArchiveScheduledAt ?? null;
-    const lastInteraction = detail.backlogLastInteractionAt || maybeCreated;
-    if (!lastInteraction) return null;
-    const lastDate = new Date(lastInteraction);
-    if (Number.isNaN(lastDate.getTime())) return null;
-    const archiveDate = new Date(lastDate.getTime() + archiveAfterDays * 24 * 60 * 60 * 1000);
-    const now = new Date();
-    const diffMs = archiveDate.getTime() - now.getTime();
-    const daysRemaining = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
-    const isCritical = daysRemaining <= 7 && daysRemaining > 0;
-    const isExpired = daysRemaining <= 0;
-    return { daysRemaining, isCritical, isExpired, archiveDate, archiveAfterDays };
-  }, [isBacklogCard, detail, backlogArchiveConfig]);
-
   // Countdown pour DONE
   const doneArchiveCountdown = useMemo(() => {
-    if (!detail || doneArchiveConfig === null) return null;
-    const maybeCreated2 = detail.createdAt ?? detail.doneArchiveScheduledAt ?? null;
-    const interaction = detail.backlogLastInteractionAt || maybeCreated2 || detail.archivedAt;
-    if (!interaction) return null;
-    const baseDate = new Date(interaction);
-    if (Number.isNaN(baseDate.getTime())) return null;
-    const archiveDate = new Date(baseDate.getTime() + doneArchiveConfig * 24 * 60 * 60 * 1000);
+    if (!detail?.doneArchiveScheduledAt || !doneArchiveConfig || detail.archivedAt) return null;
+    const archiveDate = new Date(detail.doneArchiveScheduledAt);
+    if (!Number.isFinite(archiveDate.getTime())) return null;
     const now = new Date();
     const diffMs = archiveDate.getTime() - now.getTime();
     const daysRemaining = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
@@ -579,7 +500,7 @@ export const TaskDrawer: React.FC = () => {
     setResettingArchiveCounter(true);
     try {
       const { resetBacklogArchiveCounter } = await import('@/features/nodes/nodes-api');
-      await resetBacklogArchiveCounter(board.id, detail.id, accessToken);
+      await resetBacklogArchiveCounter(detail.columnBoardId ?? board.id, detail.id, accessToken);
   success(tBoard('taskDrawer.toasts.archiveCounterReset'));
       await refresh();
     } catch {
@@ -655,10 +576,10 @@ export const TaskDrawer: React.FC = () => {
   const [deleteSubmitting, setDeleteSubmitting] = useState<'single' | 'recursive' | null>(null);
 
   const hasSubtasks = useMemo(() => {
-    const counts = detail?.counts;
+    const counts = detail?.summary?.counts;
     if (!counts) return false;
     return (counts.backlog + counts.inProgress + counts.blocked + counts.done) > 0;
-  }, [detail?.counts]);
+  }, [detail?.summary?.counts]);
 
   const [inviteEmail, setInviteEmail] = useState('');
 
@@ -1986,75 +1907,12 @@ export const TaskDrawer: React.FC = () => {
                             <p className="text-[11px] text-[color:var(--color-task-label)] ml-6">{snoozeCountdown}</p>
                           )}
 
-                          {/* Ligne 2: Archivage automatique */}
-                          {backlogArchiveConfig !== null ? (
-                            <div className="flex items-center justify-between gap-4">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className={`material-symbols-outlined text-[18px] ${
-                                  archiveCountdown?.isExpired || archiveCountdown?.isCritical
-                                    ? 'text-orange-600 dark:text-orange-400'
-                                    : 'text-amber-600 dark:text-amber-400'
-                                }`}>inventory_2</span>
-                                <div className="min-w-0">
-                                  <span className="text-sm text-[color:var(--color-task-heading)]">{tBoard('taskDrawer.lifecycle.autoArchive')}</span>
-                                  <div className="group relative inline-block ml-1">
-                                    <span className="material-symbols-outlined cursor-help text-[16px] text-[color:var(--color-task-label)] hover:text-[color:var(--color-task-heading)]">info</span>
-                                <div className="pointer-events-none absolute left-1/2 top-full z-50 mt-2 hidden w-96 -translate-x-1/2 rounded-lg border border-amber-500/20 bg-card p-4 text-xs shadow-2xl group-hover:block">
-                                      <div className="absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 border-l border-t border-amber-500/20 bg-card"></div>
-                                      <h4 className="mb-2 flex items-center gap-2 font-semibold text-amber-400">
-                                        <span className="material-symbols-outlined text-[16px]">info</span>
-                                        {tBoard('taskDrawer.lifecycle.autoArchiveTooltip.title')}
-                                      </h4>
-                                      <div className="space-y-2 text-[color:var(--color-task-tab)]">
-                                        <p className="text-[11px]">{tBoard('taskDrawer.lifecycle.autoArchiveTooltip.description')}</p>
-                                        <p className="text-[11px]">{tBoard('taskDrawer.lifecycle.autoArchiveTooltip.why')}</p>
-                                        <p className="text-[11px]">{tBoard('taskDrawer.lifecycle.autoArchiveTooltip.config')}</p>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {archiveCountdown && (
-                                    <p className={`text-[11px] truncate ${
-                                      archiveCountdown.isExpired
-                                        ? 'text-red-600 dark:text-red-400'
-                                        : archiveCountdown.isCritical
-                                        ? 'text-orange-600 dark:text-orange-400'
-                                        : 'text-[color:var(--color-task-tab)]'
-                                    }`}>
-                                      {tBoard('taskDrawer.backlog.archive.date', { date: formatDateMedium(archiveCountdown.archiveDate) })}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="flex-shrink-0 w-48">
-                                <button
-                                  type="button"
-                                  onClick={handleResetArchiveCounter}
-                                  disabled={resettingArchiveCounter || saving}
-                                  className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-amber-600 transition hover:border-amber-500 hover:bg-amber-500/20 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400 dark:hover:text-amber-300"
-                                >
-                                  {resettingArchiveCounter
-                                    ? tBoard('taskDrawer.backlog.archive.extending')
-                                    : tBoard('taskDrawer.backlog.archive.extend', { days: backlogArchiveConfig })}
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-2 text-[11px] text-[color:var(--color-task-label)] italic ml-6">
-                              <span className="material-symbols-outlined text-[16px]">inventory_2</span>
-                              <span>{tBoard('taskDrawer.backlog.archive.disabled')}</span>
-                            </div>
-                          )}
                         </section>
                       )}
 
                       {/* Panneau "Gestion du cycle de vie" pour colonnes DONE (sans snooze) */}
                       {(() => {
-                        const boardToUse = (detail.board || board);
-                        const columns = boardToUse?.columns;
-                        if (!columns) return null;
-                        const currentCol = columns.find(c => c.id === detail.columnId);
-                        const isDone = currentCol?.behaviorKey === 'DONE';
-                        if (!isDone) return null;
+                        if (detail.doneArchiveAfterDays == null || detail.archivedAt) return null;
                         
                         return (
                           <section className="app-section space-y-3 rounded-lg p-4">

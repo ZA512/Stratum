@@ -21,7 +21,7 @@ import {
   fetchArchivedNodes,
   type UpdateBoardColumnInput,
   fetchBoardDueSummary,
-  type ArchivedBoardNode,
+  type ArchivedBoardNode, type BoardNode, type ColumnBehaviorKey,
 } from '@/features/boards/boards-api';
 import {
   createNode,
@@ -126,7 +126,6 @@ const CARD_DISPLAY_DEFAULTS: CardDisplayOptions = {
 const BACKLOG_SETTINGS_DEFAULTS = {
   reviewAfterDays: 14,
   reviewEveryDays: 7,
-  archiveAfterDays: 60,
 };
 
 const DONE_SETTINGS_DEFAULTS = {
@@ -792,7 +791,6 @@ function TeamBoardPageInner(){
   const [editingWip,setEditingWip] = useState('');
   const [editingBacklogReviewAfter, setEditingBacklogReviewAfter] = useState('');
   const [editingBacklogReviewEvery, setEditingBacklogReviewEvery] = useState('');
-  const [editingBacklogArchiveAfter, setEditingBacklogArchiveAfter] = useState('');
   const [editingDoneArchiveAfter, setEditingDoneArchiveAfter] = useState('');
   const [editingError,setEditingError] = useState<string|null>(null);
   const [editingSubmitting,setEditingSubmitting] = useState(false);
@@ -1274,7 +1272,6 @@ function TeamBoardPageInner(){
     setEditingWip('');
     setEditingBacklogReviewAfter('');
     setEditingBacklogReviewEvery('');
-    setEditingBacklogArchiveAfter('');
     setEditingDoneArchiveAfter('');
     setEditingError(null);
   };
@@ -1299,15 +1296,11 @@ function TeamBoardPageInner(){
         backlogSnapshot?.reviewAfterDays ?? BACKLOG_SETTINGS_DEFAULTS.reviewAfterDays;
       const reviewEvery =
         backlogSnapshot?.reviewEveryDays ?? BACKLOG_SETTINGS_DEFAULTS.reviewEveryDays;
-      const archiveAfter =
-        backlogSnapshot?.archiveAfterDays ?? BACKLOG_SETTINGS_DEFAULTS.archiveAfterDays;
       setEditingBacklogReviewAfter(String(reviewAfter));
       setEditingBacklogReviewEvery(String(reviewEvery));
-      setEditingBacklogArchiveAfter(String(archiveAfter));
     } else {
       setEditingBacklogReviewAfter('');
       setEditingBacklogReviewEvery('');
-      setEditingBacklogArchiveAfter('');
     }
     if (c.behaviorKey === 'DONE') {
       const archiveAfter =
@@ -1352,14 +1345,12 @@ function TeamBoardPageInner(){
     if (col.behaviorKey === 'BACKLOG') {
       const reviewAfterRaw = editingBacklogReviewAfter.trim();
       const reviewEveryRaw = editingBacklogReviewEvery.trim();
-      const archiveAfterRaw = editingBacklogArchiveAfter.trim();
-      if (!reviewAfterRaw || !reviewEveryRaw || !archiveAfterRaw) {
+      if (!reviewAfterRaw || !reviewEveryRaw) {
         setEditingError(tBoard('columns.form.errors.backlogDelaysRequired'));
         return;
       }
       const reviewAfter = Number(reviewAfterRaw);
       const reviewEvery = Number(reviewEveryRaw);
-      const archiveAfter = Number(archiveAfterRaw);
       if (!Number.isInteger(reviewAfter) || reviewAfter < 1 || reviewAfter > 365) {
         setEditingError(tBoard('columns.form.errors.backlogReviewAfterRange'));
         return;
@@ -1368,20 +1359,13 @@ function TeamBoardPageInner(){
         setEditingError(tBoard('columns.form.errors.backlogReviewEveryRange'));
         return;
       }
-      if (!Number.isInteger(archiveAfter) || archiveAfter < 1 || archiveAfter > 730) {
-        setEditingError(tBoard('columns.form.errors.backlogArchiveRange'));
-        return;
-      }
       const currentReviewAfter =
         backlogSnapshot?.reviewAfterDays ?? BACKLOG_SETTINGS_DEFAULTS.reviewAfterDays;
       const currentReviewEvery =
         backlogSnapshot?.reviewEveryDays ?? BACKLOG_SETTINGS_DEFAULTS.reviewEveryDays;
-      const currentArchiveAfter =
-        backlogSnapshot?.archiveAfterDays ?? BACKLOG_SETTINGS_DEFAULTS.archiveAfterDays;
       const backlogSettingsUpdates: NonNullable<UpdateBoardColumnInput['backlogSettings']> = {};
       if (reviewAfter !== currentReviewAfter) backlogSettingsUpdates.reviewAfterDays = reviewAfter;
       if (reviewEvery !== currentReviewEvery) backlogSettingsUpdates.reviewEveryDays = reviewEvery;
-      if (archiveAfter !== currentArchiveAfter) backlogSettingsUpdates.archiveAfterDays = archiveAfter;
       if (Object.keys(backlogSettingsUpdates).length > 0) {
         updates.backlogSettings = backlogSettingsUpdates;
         hasSettingsChange = true;
@@ -2651,7 +2635,6 @@ function TeamBoardPageInner(){
                       wip: editingWip,
                       backlogReviewAfter: editingBacklogReviewAfter,
                       backlogReviewEvery: editingBacklogReviewEvery,
-                      backlogArchiveAfter: editingBacklogArchiveAfter,
                       doneArchiveAfter: editingDoneArchiveAfter,
                       submitting: editingSubmitting,
                       error: editingError,
@@ -2674,9 +2657,6 @@ function TeamBoardPageInner(){
                           break;
                         case 'backlogReviewEvery':
                           setEditingBacklogReviewEvery(val);
-                          break;
-                        case 'backlogArchiveAfter':
-                          setEditingBacklogArchiveAfter(val);
                           break;
                         case 'doneArchiveAfter':
                           setEditingDoneArchiveAfter(val);

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Logger, Injectable, NotFoundException } from '@nestjs/common';
 import { MembershipStatus, Prisma, ColumnBehaviorKey } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TeamDto } from './dto/team.dto';
@@ -11,6 +11,7 @@ const TEAM_DEFAULT_ORDER: Prisma.TeamOrderByWithRelationInput = {
 
 @Injectable()
 export class TeamsService {
+  private readonly logger = new Logger(TeamsService.name);
   constructor(private readonly prisma: PrismaService) {}
 
   async listTeams(): Promise<TeamDto[]> {

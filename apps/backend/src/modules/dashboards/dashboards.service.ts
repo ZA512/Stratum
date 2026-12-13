@@ -1,3 +1,4 @@
+import { workspaceOwner } from '../boards/board-owner';
 import {
   ForbiddenException,
   Inject,
@@ -236,6 +237,8 @@ export class DashboardsService {
             id: true,
             title: true,
             path: true,
+            teamId: true,
+            workspaceId: true,
             depth: true,
             parentId: true,
           },
@@ -247,11 +250,13 @@ export class DashboardsService {
       throw new NotFoundException('Board introuvable');
     }
 
-    if (!board.ownerUserId) {
+    const owner =
+      board.ownerUserId ?? (await workspaceOwner(this.prisma, board.node));
+    if (!owner) {
       throw new ForbiddenException('Board sans propriétaire');
     }
 
-    if (board.ownerUserId !== userId) {
+    if (owner !== userId) {
       throw new ForbiddenException('Accès au board non autorisé');
     }
 
@@ -262,7 +267,9 @@ export class DashboardsService {
       path: board.node.path,
       depth: board.node.depth,
       parentId: board.node.parentId,
-      ownerUserId: board.ownerUserId,
+      ownerUserId: owner,
+      workspaceId: board.node.workspaceId,
+      teamId: board.node.teamId,
     };
   }
 
@@ -271,8 +278,11 @@ export class DashboardsService {
   ): Promise<DashboardHierarchy> {
     const descendants = await this.prisma.board.findMany({
       where: {
-        ownerUserId: board.ownerUserId,
+        OR: [{ ownerUserId: board.ownerUserId }, { ownerUserId: null }],
         node: {
+          workspaceId: board.workspaceId,
+          teamId: board.teamId,
+          archivedAt: null,
           path: {
             startsWith: `${board.path}/`,
           },
@@ -284,6 +294,8 @@ export class DashboardsService {
             id: true,
             title: true,
             path: true,
+            teamId: true,
+            workspaceId: true,
             depth: true,
             parentId: true,
           },
@@ -308,6 +320,16 @@ export class DashboardsService {
       if (!node.path.startsWith(descendantPrefix)) {
         continue;
       }
+      if (
+        descendant.ownerUserId &&
+        descendant.ownerUserId !== board.ownerUserId
+      )
+        continue;
+      if (
+        !descendant.ownerUserId &&
+        (await workspaceOwner(this.prisma, node)) !== board.ownerUserId
+      )
+        continue;
       if (seen.has(descendant.id)) {
         continue;
       }

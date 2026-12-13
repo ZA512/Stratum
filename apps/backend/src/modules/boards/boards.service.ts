@@ -1,6 +1,9 @@
+import { boardOwner } from './board-owner';
 import {
   BadRequestException,
   ForbiddenException,
+  Logger,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -98,6 +101,7 @@ type DueSummaryOptions = {
 
 @Injectable()
 export class BoardsService {
+  private readonly logger = new Logger(BoardsService.name);
   constructor(private readonly prisma: PrismaService) {}
 
   /**
@@ -311,11 +315,8 @@ export class BoardsService {
 
     // IMPORTANT: Si c'est un board personnel d'un autre utilisateur,
     // on ne charge QUE les tâches avec SharedNodePlacement
-    const isOtherPersonalBoard =
-      board.isPersonal &&
-      userId &&
-      board.ownerUserId &&
-      board.ownerUserId !== userId;
+    const owner = await boardOwner(prisma, board);
+    const isOtherPersonalBoard = Boolean(owner && owner !== userId);
 
     if (isOtherPersonalBoard) {
       // Sur le board personnel d'Alice, Bob ne voit QUE les tâches avec placement
@@ -331,7 +332,7 @@ export class BoardsService {
           userId && node.metadata
             ? (() => {
                 try {
-                  const meta = node.metadata;
+                  const meta = this.normalizeColumnSettings(node.metadata);
                   const collaborators = meta?.share?.collaborators;
                   return (
                     Array.isArray(collaborators) &&
@@ -730,15 +731,17 @@ export class BoardsService {
       } as any);
     }
 
-    const archivedNodes = await prisma.node.findMany({
-      where: { parentId: board.nodeId, archivedAt: { not: null } },
-      select: { metadata: true, columnId: true },
-    });
+    const archivedNodes = isOtherPersonalBoard
+      ? []
+      : await prisma.node.findMany({
+          where: { parentId: board.nodeId, archivedAt: { not: null } },
+          select: { metadata: true, columnId: true },
+        });
     const archivedCounts = new Map<string, number>();
     for (const archived of archivedNodes) {
       const workflow = this.parseWorkflowMetadata(archived.metadata ?? null);
       // Utiliser lastKnownColumnId OU columnId actuel
-      const targetColumnId = workflow.lastKnownColumnId ?? archived.columnId;
+      const targetColumnId = archived.columnId ?? workflow.lastKnownColumnId;
       if (targetColumnId) {
         archivedCounts.set(
           targetColumnId,
@@ -747,6 +750,18 @@ export class BoardsService {
       }
     }
 
+    if (userId) {
+      const placements = await prisma.sharedNodePlacement.findMany({
+        where: {
+          userId,
+          columnId: { in: columnIds },
+          archivedAt: { not: null },
+        },
+        select: { columnId: true },
+      });
+      for (const { columnId } of placements)
+        archivedCounts.set(columnId, (archivedCounts.get(columnId) ?? 0) + 1);
+    }
     // Déterminer si le board a des tâches partagées avec d'autres utilisateurs
     // (polling n'est utile que si collaboration active)
     let isShared = false;
@@ -760,7 +775,13 @@ export class BoardsService {
       isShared = sharedCount > 0;
     }
 
-    const treeNodes = await this.buildBoardTreeNodes(board.id, board.node, nodes, userId);
+    const treeNodes = await this.buildBoardTreeNodes(
+      board.id,
+      board.node,
+      nodes,
+      userId,
+      isOtherPersonalBoard,
+    );
 
     const result = {
       id: board.id,
@@ -857,14 +878,24 @@ export class BoardsService {
       }>;
     }>,
     userId?: string,
+    placementsOnly = false,
   ): Promise<BoardTreeNodeDto[]> {
     const since = new Date(Date.now() - 30 * DAY_IN_MS);
     const prefix = `${boardNode.path}/`;
     const rawTreeNodes = await this.prisma.node.findMany({
       where: {
         archivedAt: null,
-        workspaceId: boardNode.workspaceId,
-        path: { startsWith: prefix },
+        OR: [
+          ...(!placementsOnly
+            ? [
+                {
+                  workspaceId: boardNode.workspaceId,
+                  path: { startsWith: prefix },
+                },
+              ]
+            : []),
+          { id: { in: currentBoardNodes.map((n) => n.id) } },
+        ],
       },
       orderBy: [{ depth: 'asc' }, { position: 'asc' }],
       select: {
@@ -929,7 +960,9 @@ export class BoardsService {
       },
     });
 
-    const topLevelOverride = new Map(currentBoardNodes.map((node) => [node.id, node]));
+    const topLevelOverride = new Map(
+      currentBoardNodes.map((node) => [node.id, node]),
+    );
 
     return rawTreeNodes.map((node) => {
       const override = topLevelOverride.get(node.id);
@@ -958,23 +991,31 @@ export class BoardsService {
         columnId: columnId ?? '',
         columnName: node.column?.name ?? '',
         columnBehaviorKey:
-          (node.column?.behavior?.key as BoardTreeNodeDto['columnBehaviorKey']) ??
+          (node.column?.behavior
+            ?.key as BoardTreeNodeDto['columnBehaviorKey']) ??
           ColumnBehaviorKey.BACKLOG,
         position: override?.position ?? node.position,
         childBoardId: node.board?.id ?? null,
         dueAt: toIsoDateTime(override?.dueAt ?? node.dueAt),
         updatedAt: toIsoDateTime(override?.updatedAt ?? node.updatedAt),
         progress: typeof node.progress === 'number' ? node.progress : null,
-        priority: (override?.priority as BoardTreeNodeDto['priority']) ??
+        priority:
+          (override?.priority as BoardTreeNodeDto['priority']) ??
           (node.priority as BoardTreeNodeDto['priority']) ??
           'NONE',
-        effort: (override?.effort as BoardTreeNodeDto['effort']) ??
+        effort:
+          (override?.effort as BoardTreeNodeDto['effort']) ??
           (node.effort as BoardTreeNodeDto['effort']) ??
           null,
-        commentBodies: node.comments.map((comment) => comment.body).filter(Boolean),
+        commentBodies: node.comments
+          .map((comment) => comment.body)
+          .filter(Boolean),
         hasRecentComment: node.comments.length > 0,
         blockedSince: toIsoDateTime(node.blockedSince),
-        sharedPlacementLocked: Boolean((override as { sharedPlacementLocked?: boolean } | undefined)?.sharedPlacementLocked),
+        sharedPlacementLocked: Boolean(
+          (override as { sharedPlacementLocked?: boolean } | undefined)
+            ?.sharedPlacementLocked,
+        ),
         activities: node.activityLogs
           .map((entry) => {
             const type = this.mapActivityTypeToFilterBucket(entry.type);
@@ -985,8 +1026,12 @@ export class BoardsService {
             };
           })
           .filter(
-            (entry): entry is { type: 'CREATION' | 'MODIFICATION' | 'COMMENT'; createdAt: string } =>
-              entry !== null,
+            (
+              entry,
+            ): entry is {
+              type: 'CREATION' | 'MODIFICATION' | 'COMMENT';
+              createdAt: string;
+            } => entry !== null,
           ),
         assigneeIds,
         assigneeNames,
@@ -1050,7 +1095,7 @@ export class BoardsService {
     let overdue = 0;
     let dueSoon = 0;
 
-    if (board.isPersonal && board.ownerUserId && board.ownerUserId !== userId) {
+    if (await boardOwner(prisma, board).then((id) => id && id !== userId)) {
       const placements = await prisma.sharedNodePlacement.findMany({
         where: {
           userId,
@@ -1129,19 +1174,35 @@ export class BoardsService {
       throw new NotFoundException('Board introuvable');
     }
 
-    this.ensureUserCanWriteBoard(
-      {
-        ownerUserId: board.ownerUserId ?? null,
-        isPersonal: board.isPersonal ?? false,
-      },
-      userId,
-    );
-
+    const owner = await boardOwner(prisma, board);
     const column = board.columns.find((entry) => entry.id === columnId);
     if (!column) {
       throw new NotFoundException('Colonne introuvable');
     }
 
+    const placements = await prisma.sharedNodePlacement.findMany({
+      where: { userId, columnId, archivedAt: { not: null } },
+      select: {
+        archivedAt: true,
+        node: { select: { id: true, title: true, shortId: true, dueAt: true } },
+      },
+    });
+    if (owner !== userId && !placements.length)
+      throw new ForbiddenException('Archives privées');
+    const personal = placements.map(({ node, archivedAt }) => ({
+      id: node.id,
+      title: node.title,
+      shortId: node.shortId,
+      archivedAt: archivedAt?.toISOString() ?? '',
+      lastKnownColumnId: columnId,
+      lastKnownBehavior: column.behavior.key,
+      backlogNextReviewAt: null,
+      backlogReviewStartedAt: null,
+      backlogHiddenUntil: null,
+      doneArchiveScheduledAt: null,
+      dueAt: node.dueAt?.toISOString() ?? null,
+    }));
+    if (owner !== userId) return personal;
     const archivedNodes = await prisma.node.findMany({
       where: {
         parentId: board.nodeId,
@@ -1172,7 +1233,7 @@ export class BoardsService {
       .map((node) => {
         const workflow = this.parseWorkflowMetadata(node.metadata ?? null);
         const lastKnownColumnId =
-          workflow.lastKnownColumnId ?? node.columnId ?? null;
+          node.columnId ?? workflow.lastKnownColumnId ?? null;
         return {
           id: node.id,
           shortId:
@@ -1190,7 +1251,8 @@ export class BoardsService {
           dueAt: node.dueAt ? node.dueAt.toISOString() : null,
         } satisfies ArchivedBoardNodeDto;
       })
-      .filter((entry) => entry.lastKnownColumnId === columnId);
+      .filter((entry) => entry.lastKnownColumnId === columnId)
+      .concat(personal);
   }
 
   async createColumn(
@@ -1220,13 +1282,7 @@ export class BoardsService {
       throw new NotFoundException('Board introuvable');
     }
 
-    this.ensureUserCanWriteBoard(
-      {
-        ownerUserId: board.ownerUserId ?? null,
-        isPersonal: board.isPersonal ?? false,
-      },
-      userId,
-    );
+    await this.ensureUserCanWriteBoard(board, userId);
 
     const behavior = await this.getOrCreateBehavior(requestedBehaviorKey);
 
@@ -1244,7 +1300,7 @@ export class BoardsService {
       board.columns.length > 0 ? board.columns[0].position + 1 : 0;
 
     // Initialiser les settings par défaut selon le comportement
-    let initialSettings: JsonPayload | undefined;
+    let initialSettings: Prisma.InputJsonObject | undefined;
     if (requestedBehaviorKey === ColumnBehaviorKey.BACKLOG) {
       initialSettings = {
         backlog: {
@@ -1319,13 +1375,7 @@ export class BoardsService {
       throw new NotFoundException('Colonne introuvable');
     }
 
-    this.ensureUserCanWriteBoard(
-      {
-        ownerUserId: column.board.ownerUserId ?? null,
-        isPersonal: column.board.isPersonal ?? false,
-      },
-      userId,
-    );
+    await this.ensureUserCanWriteBoard(column.board, userId);
 
     const currentSettings = this.normalizeColumnSettings(
       column.settings ?? null,
@@ -1571,13 +1621,7 @@ export class BoardsService {
       throw new NotFoundException('Colonne introuvable');
     }
 
-    this.ensureUserCanWriteBoard(
-      {
-        ownerUserId: column.board.ownerUserId ?? null,
-        isPersonal: column.board.isPersonal ?? false,
-      },
-      userId,
-    );
+    await this.ensureUserCanWriteBoard(column.board, userId);
 
     if (column._count.nodes > 0) {
       throw new BadRequestException(
@@ -1606,17 +1650,11 @@ export class BoardsService {
     });
   }
 
-  private ensureUserCanWriteBoard(
-    board: {
-      ownerUserId: string | null;
-      isPersonal: boolean;
-    },
+  private async ensureUserCanWriteBoard(
+    board: { nodeId: string; ownerUserId: string | null },
     userId: string,
   ) {
-    if (board.ownerUserId === userId) {
-      return;
-    }
-
+    if ((await boardOwner(this.prisma, board)) === userId) return;
     throw new ForbiddenException('Vous ne pouvez pas modifier ce board');
   }
 
@@ -1882,46 +1920,53 @@ export class BoardsService {
       throw new NotFoundException('Board introuvable');
     }
 
-    this.ensureUserCanWriteBoard(
-      {
-        ownerUserId: board.ownerUserId ?? null,
-        isPersonal: board.isPersonal ?? false,
-      },
-      userId,
-    );
+    await this.ensureUserCanWriteBoard(board, userId);
 
     const node = await prisma.node.findUnique({
       where: { id: nodeId },
-      select: { id: true, metadata: true, columnId: true },
+      include: { column: { include: { behavior: true } } },
     });
-
-    if (!node) {
-      throw new NotFoundException('Tache introuvable');
-    }
-
-    const now = new Date();
-    const updatedMetadata = {
-      ...(typeof node.metadata === 'object' && node.metadata !== null
-        ? node.metadata
-        : {}),
-      workflow: {
-        ...(typeof node.metadata?.workflow === 'object' &&
-        node.metadata?.workflow !== null
-          ? node.metadata.workflow
-          : {}),
-        backlog: {
-          ...(typeof node.metadata?.workflow?.backlog === 'object' &&
-          node.metadata?.workflow?.backlog !== null
-            ? node.metadata.workflow.backlog
-            : {}),
-          lastInteractionAt: now.toISOString(),
+    if (
+      !node?.column ||
+      node.column.boardId !== boardId ||
+      node.parentId !== board.nodeId ||
+      node.archivedAt
+    )
+      throw new NotFoundException('Carte active introuvable dans ce tableau');
+    if (node.column.behavior.key !== ColumnBehaviorKey.DONE)
+      throw new BadRequestException(
+        'Seules les cartes terminées sont archivées automatiquement',
+      );
+    const days = this.normalizeDoneSettings(
+      this.normalizeColumnSettings(node.column.settings),
+    ).archiveAfterDays;
+    const metadata = this.normalizeColumnSettings(node.metadata) ?? {};
+    const workflow = isPlainObject(metadata.workflow) ? metadata.workflow : {};
+    const done = isPlainObject(workflow.done) ? workflow.done : {};
+    const previous = Date.parse(done.archiveScheduledAt);
+    const archiveScheduledAt = days
+      ? new Date(
+          Math.max(
+            Number.isFinite(previous) ? previous : 0,
+            Date.now() + days * DAY_IN_MS,
+          ),
+        ).toISOString()
+      : null;
+    const result = await prisma.node.updateMany({
+      where: {
+        id: nodeId,
+        columnId: node.column.id,
+        archivedAt: null,
+        updatedAt: node.updatedAt,
+      },
+      data: {
+        metadata: {
+          ...metadata,
+          workflow: { ...workflow, done: { ...done, archiveScheduledAt } },
         },
       },
-    };
-
-    await prisma.node.update({
-      where: { id: nodeId },
-      data: { metadata: updatedMetadata } as any,
     });
+    if (!result.count)
+      throw new ConflictException('Carte modifiée, rechargez le tableau');
   }
 }
