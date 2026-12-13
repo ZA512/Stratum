@@ -330,3 +330,88 @@ test('treated note can be reopened once by owner even after eight days', async (
   await assert.rejects(notes.reopen(user, note.id), { status: 404 });
   assert.equal((await notes.listOpen(user)).items[0].text, 'Fait');
 });
+test('report reads every match across tied timestamps and limits sources to the workspace', async () => {
+  const { user, root, child, nodes } = await fixture(),
+    guest = await fixture();
+  const p = await child(),
+    id = await child(p);
+  await nodes.createNodeComment(id, { body: 'livrable validé' }, user);
+  const boardId = await board(p);
+  const base = {
+    workspaceId: root,
+    boardId,
+    nodeId: id,
+    actorType: 'USER',
+    actorId: user,
+    source: 'API',
+    eventType: 'COMMENT_ADDED',
+    entityType: 'node',
+    entityId: id,
+  };
+  const createdAt = date(-1);
+  await db.eventLog.createMany({
+    data: Array.from({ length: 2002 }, (_, i) => ({
+      ...base,
+      createdAt: i === 0 ? date(-2) : createdAt,
+      payload: { change: { body: i === 0 ? 'motrare' : 'normal' } },
+    })),
+  });
+  const report = (options = {}) =>
+    activity.getBoardReport(root, user, {
+      eventTypes: ['COMMENT_ADDED'],
+      scope: 'subtree',
+      limit: 500,
+      ...options,
+    });
+  assert.equal((await report({ scope: 'board' })).summary.totalEvents, 0);
+  const match = await report({ query: 'motrare' });
+  assert.equal(match.summary.totalEvents, 1);
+  assert.equal(match.items[0].nodeId, id);
+  let cursor,
+    ids = [];
+  do {
+    const page = await report({ cursor });
+    assert.equal(page.summary.totalEvents, 2003);
+    assert.equal(page.summary.commentsAdded, 2003);
+    ids.push(...page.items.map((e) => e.id));
+    cursor = page.nextCursor;
+    assert.ok(ids.length <= 2003);
+  } while (cursor);
+  assert.equal(new Set(ids).size, 2003);
+  assert.equal(
+    (
+      await report({
+        from: createdAt.toISOString(),
+        to: createdAt.toISOString(),
+      })
+    ).summary.totalEvents,
+    2001,
+  );
+  await assert.rejects(report({ from: '2026-03-31', to: '2026-03-02' }), {
+    status: 400,
+  });
+  await assert.rejects(report({ from: '2026-02-31' }), { status: 400 });
+  await assert.rejects(report({ cursor: 'invalid' }), { status: 400 });
+  await assert.rejects(activity.getBoardReport(root, guest.user, {}), {
+    status: 403,
+  });
+  await db.board.update({
+    where: { id: boardId },
+    data: { ownerUserId: guest.user },
+  });
+  assert.equal((await report()).summary.totalEvents, 0);
+});
+test('child creation and checkbox transitions each have one canonical event', async () => {
+  const { nodes, user, root, child } = await fixture();
+  const p = await child(),
+    id = await child(p);
+  await nodes.toggleChildDone(p, id, user);
+  await nodes.toggleChildDone(p, id, user);
+  await nodes.toggleChildDone(p, id, user);
+  const result = await activity.getBoardReport(root, user, {
+    scope: 'subtree',
+  });
+  const events = result.items.filter((e) => e.nodeId === id);
+  assert.equal(events.filter((e) => e.eventType === 'NODE_CREATED').length, 1);
+  assert.equal(events.filter((e) => e.eventType === 'NODE_MOVED').length, 3);
+});

@@ -97,7 +97,7 @@ type ReportClause = {
 };
 
 function formatDateInput(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
 }
 
 function getToneVariable(tone: ReportTone): string {
@@ -136,7 +136,7 @@ function formatReportValue(
 
   if (fieldKey?.includes('date') || fieldKey?.includes('At') || eventType.includes('DATE') || /^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
     const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
-      ? `${trimmed}T00:00:00.000Z`
+      ? `${trimmed}T00:00:00.000`
       : trimmed;
     const parsed = new Date(normalized);
     if (!Number.isNaN(parsed.getTime())) {
@@ -265,50 +265,45 @@ function buildReportClause(item: BoardActivityReportItem): ReportClause {
   };
 }
 
-export function getPresetRange(preset: ReportPreset): { from: string; to: string } {
-  const now = new Date();
-  const end = new Date(now);
-  let start = new Date(now);
-
-  if (preset === '24h') {
-    start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-    return { from: formatDateInput(start), to: formatDateInput(end) };
+export function getPresetRange(preset: ReportPreset, now=new Date()): {from:string;to:string} {
+  const end=new Date(now), start=new Date(now);
+  if(preset==='24h') start.setTime(now.getTime()-86400000);
+  if(preset==='7d'||preset==='14d'||preset==='21d'||preset==='28d')
+    start.setDate(now.getDate()-parseInt(preset,10)+1);
+  if(preset==='current-week'||preset==='previous-week'){
+    start.setDate(now.getDate()-(now.getDay()+6)%7);
+    if(preset==='previous-week'){
+      end.setTime(start.getTime());
+      end.setDate(end.getDate()-1);
+      start.setDate(start.getDate()-7);
+    }
   }
-
-  if (preset === '7d') start = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
-  if (preset === '14d') start = new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000);
-  if (preset === '21d') start = new Date(now.getTime() - 20 * 24 * 60 * 60 * 1000);
-  if (preset === '28d') start = new Date(now.getTime() - 27 * 24 * 60 * 60 * 1000);
-
-  if (preset === 'current-week') {
-    const day = (now.getUTCDay() + 6) % 7;
-    start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day));
+  if(preset==='current-month'||preset==='previous-month'){
+    start.setDate(1);
+    if(preset==='previous-month'){
+      end.setDate(0);
+      start.setMonth(start.getMonth()-1);
+    }
   }
+  return {from:formatDateInput(start),to:formatDateInput(end)};
+}
 
-  if (preset === 'previous-week') {
-    const day = (now.getUTCDay() + 6) % 7;
-    const weekStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - day));
-    start = new Date(weekStart.getTime() - 7 * 24 * 60 * 60 * 1000);
-    end.setTime(weekStart.getTime() - 24 * 60 * 60 * 1000);
-  }
-
-  if (preset === 'current-month') {
-    start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  }
-
-  if (preset === 'previous-month') {
-    start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-    end.setTime(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
-  }
-
-  return { from: formatDateInput(start), to: formatDateInput(end) };
+export function reportBounds({preset,from,to}:ReportViewFilters,now=new Date()){
+  if(preset==='24h') return {from:new Date(now.getTime()-86400000).toISOString(),to:now.toISOString()};
+  const range=preset==='custom'?{from,to}:getPresetRange(preset,now);
+  const first=new Date(range.from+'T00:00:00.000');
+  const last=new Date(range.to+'T23:59:59.999');
+  if(!Number.isFinite(first.getTime()) || !Number.isFinite(last.getTime()) ||
+     formatDateInput(first)!==range.from || formatDateInput(last)!==range.to || last<first)
+    throw new Error('Choisissez une période valide.');
+  return {from:first.toISOString(),to:last.toISOString()};
 }
 
 function groupReportItems(items: BoardActivityReportItem[], groupBy: ReportGroupBy) {
   if (groupBy === 'timeline') {
     const map = new Map<string, BoardActivityReportItem[]>();
     for (const item of items) {
-      const dayKey = item.createdAt.slice(0, 10);
+      const dayKey = formatDateInput(new Date(item.createdAt));
       const bucket = map.get(dayKey) ?? [];
       bucket.push(item);
       map.set(dayKey, bucket);
@@ -350,7 +345,7 @@ function groupReportItems(items: BoardActivityReportItem[], groupBy: ReportGroup
 function buildDaySections(items: BoardActivityReportItem[]) {
   const dayMap = new Map<string, BoardActivityReportItem[]>();
   for (const item of items) {
-    const dayKey = item.createdAt.slice(0, 10);
+    const dayKey = formatDateInput(new Date(item.createdAt));
     const bucket = dayMap.get(dayKey) ?? [];
     bucket.push(item);
     dayMap.set(dayKey, bucket);
@@ -363,7 +358,7 @@ function buildDaySections(items: BoardActivityReportItem[]) {
 }
 
 function formatDayLabel(isoDate: string): string {
-  const date = new Date(`${isoDate}T00:00:00.000Z`);
+  const date = new Date(`${isoDate}T00:00:00.000`);
   return date.toLocaleDateString('fr-FR', {
     weekday: 'long',
     day: 'numeric',
@@ -409,7 +404,14 @@ function getSummaryToneStyle(
   };
 }
 
-export function BoardReportView({
+export function BoardReportView(props: BoardReportViewProps){
+  const {boardId,query,filters}=props;
+  const deferredQuery=useDeferredValue(query);
+  const key=JSON.stringify([boardId,deferredQuery,filters.eventType,filters.scope,filters.preset,filters.from,filters.to]);
+  return <ReportPages key={key} {...props} query={deferredQuery}/>;
+}
+
+function ReportPages({
   boardId,
   boardName,
   query = '',
@@ -422,7 +424,10 @@ export function BoardReportView({
   const [report, setReport] = useState<BoardActivityReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const deferredQuery = useDeferredValue(query);
+  const [cursors,setCursors]=useState<string[]>([]);
+  const [anchor,setAnchor]=useState(()=>new Date());
+  const cursor=cursors.at(-1);
+  const restart=()=>{setCursors([]);setAnchor(new Date());};
 
   useEffect(() => {
     if (!accessToken) return;
@@ -430,10 +435,12 @@ export function BoardReportView({
     setLoading(true);
     setError(null);
 
+    let bounds;
+    try{ bounds=reportBounds(filters,anchor); }
+    catch(err){setError(err instanceof Error?err.message:t('report.states.error'));setLoading(false);return;}
     void fetchBoardActivityReport(boardId, accessToken, {
-      from: filters.from,
-      to: filters.to,
-      query: deferredQuery.trim() || undefined,
+      ...bounds, cursor,
+      query: query.trim() || undefined,
       eventTypes: filters.eventType === 'ALL' ? undefined : [filters.eventType],
       limit: 500,
       scope: filters.scope,
@@ -457,14 +464,28 @@ export function BoardReportView({
     return () => {
       cancelled = true;
     };
-  }, [accessToken, boardId, deferredQuery, filters.eventType, filters.from, filters.scope, filters.to, t]);
+  }, [accessToken, boardId, query, filters.eventType, filters.from, filters.scope, filters.to, filters.preset, anchor,cursor,t]);
 
   const groups = groupReportItems(report?.items ?? [], filters.groupBy);
   const isCompact = filters.density === 'compact';
 
   return (
     <div className={isCompact ? 'space-y-3' : 'space-y-4'}>
-      <section className={`grid ${isCompact ? 'gap-2 md:grid-cols-4 xl:grid-cols-8' : 'gap-2.5 md:grid-cols-2 xl:grid-cols-4'}`}>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+        <strong>{boardName} · {filters.scope==='board'?'Tableau seul':'Avec sous-tableaux'}</strong>
+        {report && !error && !loading && <>
+          <span>{new Date(report.from).toLocaleString()} – {new Date(report.to).toLocaleString()}</span>
+          <span role="status">{report.items.length} affichés sur {report.summary.totalEvents} · page {cursors.length+1}</span>
+          <button type="button" className="underline disabled:opacity-40" disabled={!cursor} onClick={()=>setCursors(old=>old.slice(0,-1))}>Précédente</button>
+          <button type="button" className="underline disabled:opacity-40" disabled={!report.nextCursor} onClick={()=>{
+            const next=report.nextCursor;
+            if(next)setCursors(old=>[...old,next]);
+          }}>Suivante</button>
+        </>}
+        <button type="button" className="underline" disabled={loading} onClick={restart}>Actualiser</button>
+      </div>
+      <p className="text-xs text-muted">Le rapport compte les événements enregistrés. L’historique ancien peut être incomplet.</p>
+      {!error && report && !loading && <section className={`grid ${isCompact ? 'gap-2 md:grid-cols-4 xl:grid-cols-8' : 'gap-2.5 md:grid-cols-2 xl:grid-cols-4'}`}>
         <SummaryTile density={filters.density} label={t('report.summary.totalEvents')} value={report?.summary.totalEvents ?? 0} tone="accent" />
         <SummaryTile density={filters.density} label={t('report.summary.cardsCreated')} value={report?.summary.cardsCreated ?? 0} tone="success" />
         <SummaryTile density={filters.density} label={t('report.summary.cardsMoved')} value={report?.summary.cardsMoved ?? 0} tone="info" />
@@ -473,7 +494,7 @@ export function BoardReportView({
         <SummaryTile density={filters.density} label={t('report.summary.dueDatesUpdated')} value={report?.summary.dueDatesUpdated ?? 0} tone="info" />
         <SummaryTile density={filters.density} label={t('report.summary.progressUpdated')} value={report?.summary.progressUpdated ?? 0} tone="success" />
         <SummaryTile density={filters.density} label={t('report.summary.cardsArchived')} value={(report?.summary.cardsArchived ?? 0) + (report?.summary.cardsRestored ?? 0)} tone="neutral" />
-      </section>
+      </section>}
 
       {loading ? (
         <div className={`app-panel rounded-3xl ${isCompact ? 'p-4 text-[13px]' : 'p-6 text-sm'} text-[color:var(--color-foreground-subtle)]`}>
@@ -534,17 +555,12 @@ export function BoardReportView({
                                       ) : null}
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          if (item.boardId !== boardId) {
-                                            onOpenBoard(item.boardId);
-                                            return;
-                                          }
-                                          onOpenTask(item.nodeId);
-                                        }}
+                                        disabled={!item.sourceAvailable}
+                                        onClick={() => onOpenTask(item.nodeId)}
                                         className="rounded-full px-2.5 py-1 text-[10px] font-semibold transition"
                                         style={{ background: 'var(--color-accent)', color: 'var(--color-accent-foreground)' }}
                                       >
-                                        {item.boardId !== boardId ? t('report.actions.openContext') : t('report.actions.openTask')}
+                                        {item.sourceAvailable ? t('report.actions.openTask') : 'Source indisponible'}
                                       </button>
                                     </div>
                                   </div>
@@ -597,17 +613,12 @@ export function BoardReportView({
                               ) : null}
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (item.boardId !== boardId) {
-                                    onOpenBoard(item.boardId);
-                                    return;
-                                  }
-                                  onOpenTask(item.nodeId);
-                                }}
+                                disabled={!item.sourceAvailable}
+                                        onClick={() => onOpenTask(item.nodeId)}
                                 className={`rounded-full font-semibold transition ${isCompact ? 'px-2.5 py-1.5 text-[10px]' : 'px-3 py-2 text-[11px]'}`}
                                 style={{ background: 'var(--color-accent)', color: 'var(--color-accent-foreground)' }}
                               >
-                                {item.boardId !== boardId ? t('report.actions.openContext') : t('report.actions.openTask')}
+                                {item.sourceAvailable ? t('report.actions.openTask') : 'Source indisponible'}
                               </button>
                             </div>
                           </div>

@@ -1,4 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { workspaceOwner } from '../boards/board-owner';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ActivityType, MembershipStatus } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
@@ -32,6 +38,7 @@ type BoardActivityReportQuery = {
   eventTypes?: string[];
   query?: string;
   limit?: number;
+  cursor?: string;
   scope?: 'board' | 'subtree';
 };
 
@@ -287,66 +294,210 @@ export class ActivityService {
     await this.ensureUserCanReadBoard(board, userId);
 
     const dateRange = this.resolveDateRange(query.from, query.to);
-    const limit = Math.min(Math.max(query.limit ?? 400, 1), 2000);
+    if (
+      query.limit !== undefined &&
+      (!Number.isSafeInteger(query.limit) || query.limit < 1)
+    )
+      throw new BadRequestException('Taille de page invalide');
+    const limit = Math.min(query.limit ?? 400, 2000);
 
     const scope = query.scope === 'board' ? 'board' : 'subtree';
 
-    const subtreeBoards = await this.prisma.board.findMany({
+    const candidates = await this.prisma.board.findMany({
       where: {
         node: {
           workspaceId: board.node.workspaceId,
-          ...(scope === 'board'
-            ? { id: board.node.id }
-            : {
-                path: {
-                  startsWith: board.node.path,
-                },
-              }),
+          teamId: board.node.teamId,
+          OR: [
+            { id: board.node.id },
+            ...(scope === 'subtree'
+              ? [{ path: { startsWith: board.node.path + '/' } }]
+              : []),
+          ],
         },
       },
       select: {
         id: true,
-        node: {
-          select: {
-            title: true,
-          },
-        },
+        ownerUserId: true,
+        node: { select: { title: true, path: true } },
       },
     });
+    const forbiddenPaths = candidates
+      .filter((b) => b.ownerUserId && b.ownerUserId !== userId)
+      .map((b) => b.node.path);
+    const subtreeBoards = candidates.filter(
+      (b) =>
+        !forbiddenPaths.some(
+          (path) => b.node.path === path || b.node.path.startsWith(path + '/'),
+        ),
+    );
 
     const boardNameById = new Map(
       subtreeBoards.map((entry) => [entry.id, entry.node.title]),
     );
     const boardIds = new Set(subtreeBoards.map((entry) => entry.id));
 
-    const events = await this.prisma.eventLog.findMany({
-      where: {
-        workspaceId: board.node.workspaceId,
-        boardId: { in: Array.from(boardIds) },
-        createdAt: {
-          gte: dateRange.from,
-          lte: dateRange.to,
+    const items: BoardActivityReportItemDto[] = [];
+    const summaryCounts = {
+      totalEvents: 0,
+      cardsCreated: 0,
+      cardsMoved: 0,
+      commentsAdded: 0,
+      descriptionsUpdated: 0,
+      dueDatesUpdated: 0,
+      progressUpdated: 0,
+      cardsArchived: 0,
+      cardsRestored: 0,
+    };
+    const normalizedQuery = query.query?.trim().toLowerCase() ?? '';
+    let afterCursor = !query.cursor;
+    let more = false;
+    let batchCursor: string | undefined;
+    const batchSize = 500;
+    // Search the rendered fields over the full authorized period, retaining only one page.
+    while (true) {
+      const events = await this.prisma.eventLog.findMany({
+        where: {
+          workspaceId: board.node.workspaceId,
+          boardId: { in: Array.from(boardIds) },
+          createdAt: {
+            gte: dateRange.from,
+            lte: dateRange.to,
+          },
+          ...(query.actorId ? { actorId: query.actorId } : {}),
+          ...(query.eventTypes && query.eventTypes.length > 0
+            ? { eventType: { in: query.eventTypes } }
+            : {}),
         },
-        ...(query.actorId ? { actorId: query.actorId } : {}),
-        ...(query.eventTypes && query.eventTypes.length > 0
-          ? { eventType: { in: query.eventTypes } }
-          : {}),
-      },
-      orderBy: { createdAt: 'desc' },
-      take: Math.max(limit * 4, limit),
-      select: {
-        id: true,
-        actorId: true,
-        boardId: true,
-        eventType: true,
-        payload: true,
-        createdAt: true,
-      },
-    });
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: batchSize,
+        ...(batchCursor ? { cursor: { id: batchCursor }, skip: 1 } : {}),
+        select: {
+          id: true,
+          actorId: true,
+          nodeId: true,
+          boardId: true,
+          eventType: true,
+          payload: true,
+          createdAt: true,
+        },
+      });
 
+      if (!events.length) break;
+      for (const event of events) {
+        const payload = this.normalizeRecord(event.payload);
+        const nodePayload = this.normalizeRecord(payload?.node);
+        const changePayload = this.normalizeRecord(payload?.change);
+        const eventBoardId = event.boardId;
+        if (!eventBoardId || !boardIds.has(eventBoardId)) {
+          continue;
+        }
+
+        const summary =
+          typeof payload?.summary === 'string' && payload.summary.trim()
+            ? payload.summary.trim()
+            : event.eventType;
+        const nodeTitle =
+          typeof nodePayload?.title === 'string' && nodePayload.title.trim()
+            ? nodePayload.title.trim()
+            : 'Sans titre';
+        const commentBody =
+          typeof changePayload?.body === 'string' ? changePayload.body : null;
+        const commentPreview =
+          typeof changePayload?.bodyPreview === 'string'
+            ? changePayload.bodyPreview
+            : commentBody;
+        const oldValue = this.stringifyReportValue(changePayload?.oldValue);
+        const newValue = this.stringifyReportValue(changePayload?.newValue);
+
+        if (normalizedQuery) {
+          const haystack = [
+            summary,
+            nodeTitle,
+            commentBody ?? '',
+            oldValue ?? '',
+            newValue ?? '',
+            event.eventType,
+            boardNameById.get(eventBoardId) ?? '',
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(normalizedQuery)) {
+            continue;
+          }
+        }
+
+        const type = event.eventType;
+        summaryCounts.totalEvents++;
+        if (type === 'NODE_CREATED') summaryCounts.cardsCreated++;
+        if (['NODE_MOVED', 'KANBAN_MOVED', 'MOVED_TO_BOARD'].includes(type))
+          summaryCounts.cardsMoved++;
+        if (type === 'COMMENT_ADDED') summaryCounts.commentsAdded++;
+        if (type === 'DESCRIPTION_UPDATED') summaryCounts.descriptionsUpdated++;
+        if (type === 'DUE_DATE_UPDATED') summaryCounts.dueDatesUpdated++;
+        if (type === 'PROGRESS_UPDATED') summaryCounts.progressUpdated++;
+        if (['NODE_ARCHIVED', 'KANBAN_SOFT_DELETED'].includes(type))
+          summaryCounts.cardsArchived++;
+        if (['NODE_RESTORED', 'KANBAN_RESTORED'].includes(type))
+          summaryCounts.cardsRestored++;
+        if (!afterCursor) {
+          afterCursor = event.id === query.cursor;
+          continue;
+        }
+        if (items.length === limit) {
+          more = true;
+          continue;
+        }
+        items.push({
+          id: event.id,
+          createdAt: event.createdAt.toISOString(),
+          eventType: event.eventType,
+          summary,
+          actorId: event.actorId,
+          actorDisplayName: event.actorId,
+          actorAvatarUrl: null,
+          sourceAvailable: false,
+          boardId: eventBoardId,
+          boardName: boardNameById.get(eventBoardId) ?? board.node.title,
+          nodeId:
+            event.nodeId ??
+            (typeof nodePayload?.id === 'string' ? nodePayload.id : ''),
+          nodeShortId:
+            typeof nodePayload?.shortId === 'number'
+              ? nodePayload.shortId
+              : null,
+          nodeTitle,
+          parentNodeId:
+            typeof nodePayload?.parentId === 'string'
+              ? nodePayload.parentId
+              : null,
+          columnId:
+            typeof nodePayload?.columnId === 'string'
+              ? nodePayload.columnId
+              : null,
+          columnName:
+            typeof nodePayload?.columnName === 'string'
+              ? nodePayload.columnName
+              : null,
+          fieldKey:
+            typeof changePayload?.fieldKey === 'string'
+              ? changePayload.fieldKey
+              : null,
+          oldValue,
+          newValue,
+          commentBody,
+          commentPreview,
+          payload: changePayload,
+        });
+      }
+      if (events.length < batchSize) break;
+      batchCursor = events[events.length - 1].id;
+    }
+    if (!afterCursor)
+      throw new BadRequestException('Page expirée, rechargez le rapport');
     const actorIds = Array.from(
       new Set(
-        events
+        items
           .map((event) => event.actorId)
           .filter((actorId): actorId is string => Boolean(actorId)),
       ),
@@ -360,124 +511,64 @@ export class ActivityService {
       : [];
     const userById = new Map(users.map((user) => [user.id, user]));
 
-    const normalizedQuery = query.query?.trim().toLowerCase() ?? '';
-
-    const items: BoardActivityReportItemDto[] = [];
-    for (const event of events) {
-      const payload = this.normalizeRecord(event.payload);
-      const nodePayload = this.normalizeRecord(payload?.node);
-      const changePayload = this.normalizeRecord(payload?.change);
-      const eventBoardId = event.boardId;
-      if (!eventBoardId || !boardIds.has(eventBoardId)) {
-        continue;
-      }
-
-      const summary =
-        typeof payload?.summary === 'string' && payload.summary.trim()
-          ? payload.summary.trim()
-          : event.eventType;
-      const nodeTitle =
-        typeof nodePayload?.title === 'string' && nodePayload.title.trim()
-          ? nodePayload.title.trim()
-          : 'Sans titre';
-      const commentBody =
-        typeof changePayload?.body === 'string' ? changePayload.body : null;
-      const commentPreview =
-        typeof changePayload?.bodyPreview === 'string'
-          ? changePayload.bodyPreview
-          : commentBody;
-      const oldValue = this.stringifyReportValue(changePayload?.oldValue);
-      const newValue = this.stringifyReportValue(changePayload?.newValue);
-
-      if (normalizedQuery) {
-        const haystack = [
-          summary,
-          nodeTitle,
-          commentBody ?? '',
-          oldValue ?? '',
-          newValue ?? '',
-          event.eventType,
-          boardNameById.get(eventBoardId) ?? '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(normalizedQuery)) {
-          continue;
-        }
-      }
-
-      const actor = event.actorId ? userById.get(event.actorId) : null;
-      items.push({
-        id: event.id,
-        createdAt: event.createdAt.toISOString(),
-        eventType: event.eventType,
-        summary,
-        actorId: event.actorId,
-        actorDisplayName:
-          actor?.displayName?.trim() || actor?.email?.trim() || event.actorId,
-        actorAvatarUrl: actor?.avatarUrl ?? null,
-        boardId: eventBoardId,
-        boardName: boardNameById.get(eventBoardId) ?? board.node.title,
-        nodeId:
-          typeof nodePayload?.id === 'string' ? nodePayload.id : event.eventType,
-        nodeShortId:
-          typeof nodePayload?.shortId === 'number' ? nodePayload.shortId : null,
-        nodeTitle,
-        parentNodeId:
-          typeof nodePayload?.parentId === 'string' ? nodePayload.parentId : null,
-        columnId:
-          typeof nodePayload?.columnId === 'string' ? nodePayload.columnId : null,
-        columnName:
-          typeof nodePayload?.columnName === 'string'
-            ? nodePayload.columnName
-            : null,
-        fieldKey:
-          typeof changePayload?.fieldKey === 'string' ? changePayload.fieldKey : null,
-        oldValue,
-        newValue,
-        commentBody,
-        commentPreview,
-        payload: changePayload,
-      });
-
-      if (items.length >= limit) {
-        break;
-      }
+    const sources = items.length
+      ? await this.prisma.node.findMany({
+          where: {
+            id: { in: items.map((item) => item.nodeId).filter(Boolean) },
+            workspaceId: board.node.workspaceId,
+            teamId: board.node.teamId,
+            OR: [
+              { board: { id: { in: [...boardIds] } } },
+              { column: { boardId: { in: [...boardIds] } } },
+            ],
+          },
+          select: { id: true, path: true },
+        })
+      : [];
+    const available = new Set(
+      sources
+        .filter(
+          (n) =>
+            !forbiddenPaths.some(
+              (path) => n.path === path || n.path.startsWith(path + '/'),
+            ),
+        )
+        .map((n) => n.id),
+    );
+    for (const item of items) {
+      const actor = item.actorId ? userById.get(item.actorId) : null;
+      item.actorDisplayName =
+        actor?.displayName?.trim() || actor?.email?.trim() || item.actorId;
+      item.actorAvatarUrl = actor?.avatarUrl ?? null;
+      item.sourceAvailable = available.has(item.nodeId);
     }
-
     return {
       boardId: board.id,
       boardName: board.node.title,
       from: dateRange.from.toISOString(),
       to: dateRange.to.toISOString(),
       generatedAt: new Date().toISOString(),
-      summary: {
-        totalEvents: items.length,
-        cardsCreated: items.filter((item) => item.eventType === 'NODE_CREATED').length,
-        cardsMoved: items.filter((item) =>
-          ['NODE_MOVED', 'KANBAN_MOVED', 'MOVED_TO_BOARD'].includes(item.eventType),
-        ).length,
-        commentsAdded: items.filter((item) => item.eventType === 'COMMENT_ADDED').length,
-        descriptionsUpdated: items.filter((item) => item.eventType === 'DESCRIPTION_UPDATED').length,
-        dueDatesUpdated: items.filter((item) => item.eventType === 'DUE_DATE_UPDATED').length,
-        progressUpdated: items.filter((item) => item.eventType === 'PROGRESS_UPDATED').length,
-        cardsArchived: items.filter((item) =>
-          ['NODE_ARCHIVED', 'KANBAN_SOFT_DELETED'].includes(item.eventType),
-        ).length,
-        cardsRestored: items.filter((item) =>
-          ['NODE_RESTORED', 'KANBAN_RESTORED'].includes(item.eventType),
-        ).length,
-      },
+      summary: summaryCounts,
       items,
+      nextCursor: more ? items[items.length - 1].id : null,
     };
   }
 
-  private resolveDateRange(fromRaw?: string, toRaw?: string): { from: Date; to: Date } {
+  private resolveDateRange(
+    fromRaw?: string,
+    toRaw?: string,
+  ): { from: Date; to: Date } {
     const now = new Date();
     const to = this.parseDateBoundary(toRaw, 'end') ?? now;
     const from =
       this.parseDateBoundary(fromRaw, 'start') ??
       new Date(to.getTime() - 6 * 24 * 60 * 60 * 1000);
+    if (
+      !Number.isFinite(from.getTime()) ||
+      !Number.isFinite(to.getTime()) ||
+      from > to
+    )
+      throw new BadRequestException('Période invalide');
     return {
       from,
       to,
@@ -492,20 +583,24 @@ export class ActivityService {
     const trimmed = raw.trim();
     if (!trimmed) return null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const civil = new Date(trimmed);
+      if (
+        !Number.isFinite(civil.getTime()) ||
+        civil.toISOString().slice(0, 10) !== trimmed
+      )
+        throw new BadRequestException('Date invalide');
       return new Date(
         `${trimmed}T${boundary === 'start' ? '00:00:00.000' : '23:59:59.999'}Z`,
       );
     }
     const parsed = new Date(trimmed);
     if (Number.isNaN(parsed.getTime())) {
-      return null;
+      throw new BadRequestException('Date invalide');
     }
     return parsed;
   }
 
-  private normalizeRecord(
-    value: unknown,
-  ): Record<string, unknown> | null {
+  private normalizeRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       return null;
     }
@@ -533,12 +628,16 @@ export class ActivityService {
       id: string;
       ownerUserId: string | null;
       isPersonal: boolean;
-      node: { teamId: string; workspaceId: string };
+      node: { teamId: string; workspaceId: string; path: string };
     },
     userId: string,
   ): Promise<void> {
-    if (board.ownerUserId) {
-      if (board.ownerUserId !== userId) {
+    const inherited = await workspaceOwner(this.prisma, board.node);
+    if (board.ownerUserId || inherited) {
+      if (
+        (board.ownerUserId && board.ownerUserId !== userId) ||
+        (inherited && inherited !== userId)
+      ) {
         throw new ForbiddenException(
           'Vous ne pouvez pas lire ce workspace personnel',
         );

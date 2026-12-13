@@ -1,4 +1,11 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Param,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -63,7 +70,8 @@ export class ActivityController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: "Récupère le rapport d'activité canonique pour un board et son sous-arbre",
+    summary:
+      "Récupère le rapport d'activité canonique pour un board et son sous-arbre",
   })
   @ApiParam({ name: 'boardId', example: 'board_123' })
   @ApiQuery({ name: 'from', required: false, example: '2026-03-11' })
@@ -77,10 +85,16 @@ export class ActivityController {
   @ApiQuery({ name: 'query', required: false, example: 'devis' })
   @ApiQuery({ name: 'limit', required: false, example: 400 })
   @ApiQuery({
+    name: 'cursor',
+    required: false,
+    description: 'Dernier événement de la page précédente',
+  })
+  @ApiQuery({
     name: 'scope',
     required: false,
     enum: ['subtree', 'board'],
-    description: 'subtree inclut les sous-kanbans, board limite au kanban courant',
+    description:
+      'subtree inclut les sous-kanbans, board limite au kanban courant',
   })
   @ApiOkResponse({ type: BoardActivityReportResponseDto })
   async getBoardReport(
@@ -93,8 +107,11 @@ export class ActivityController {
     @Query('query') query?: string,
     @Query('limit') limitRaw?: string,
     @Query('scope') scopeRaw?: string,
+    @Query('cursor') cursor?: string,
   ): Promise<BoardActivityReportResponseDto> {
-    const limit = limitRaw ? parseInt(limitRaw, 10) : undefined;
+    const limit = limitRaw ? Number(limitRaw) : undefined;
+    if (scopeRaw && scopeRaw !== 'board' && scopeRaw !== 'subtree')
+      throw new BadRequestException('Périmètre invalide');
     const eventTypes = eventTypesRaw
       ? eventTypesRaw
           .split(',')
@@ -110,6 +127,7 @@ export class ActivityController {
       eventTypes,
       query,
       limit,
+      cursor,
       scope,
     });
   }

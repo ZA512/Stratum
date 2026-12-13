@@ -31,6 +31,7 @@ export interface BoardActivityReportSummary {
 }
 
 export interface BoardActivityReportItem {
+  sourceAvailable:boolean;
   id: string;
   createdAt: string;
   eventType: string;
@@ -55,6 +56,7 @@ export interface BoardActivityReportItem {
 }
 
 export interface BoardActivityReport {
+  nextCursor:string|null;
   boardId: string;
   boardName: string;
   from: string;
@@ -191,6 +193,7 @@ export async function fetchBoardActivityReport(
     eventTypes?: string[];
     query?: string;
     limit?: number;
+    cursor?:string;
     scope?: 'board' | 'subtree';
   } = {},
 ): Promise<BoardActivityReport> {
@@ -204,6 +207,7 @@ export async function fetchBoardActivityReport(
   if (query.query) params.set('query', query.query);
   if (query.limit) params.set('limit', String(query.limit));
   if (query.scope) params.set('scope', query.scope);
+  if(query.cursor) params.set('cursor',query.cursor);
 
   const suffix = params.toString() ? `?${params.toString()}` : '';
   const response = await fetch(

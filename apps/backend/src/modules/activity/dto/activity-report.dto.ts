@@ -48,7 +48,10 @@ export class BoardActivityReportItemDto {
   @ApiPropertyOptional({ example: 'Alice Dupont', nullable: true })
   actorDisplayName!: string | null;
 
-  @ApiPropertyOptional({ example: 'https://example.com/avatar.jpg', nullable: true })
+  @ApiPropertyOptional({
+    example: 'https://example.com/avatar.jpg',
+    nullable: true,
+  })
   actorAvatarUrl!: string | null;
 
   @ApiProperty({ example: 'board_123' })
@@ -59,6 +62,9 @@ export class BoardActivityReportItemDto {
 
   @ApiProperty({ example: 'node_123' })
   nodeId!: string;
+
+  @ApiProperty()
+  sourceAvailable!: boolean;
 
   @ApiPropertyOptional({ example: 45, nullable: true })
   nodeShortId!: number | null;
@@ -95,6 +101,9 @@ export class BoardActivityReportItemDto {
 }
 
 export class BoardActivityReportResponseDto {
+  @ApiProperty({ type: String, nullable: true })
+  nextCursor!: string | null;
+
   @ApiProperty({ example: 'board_123' })
   boardId!: string;
 

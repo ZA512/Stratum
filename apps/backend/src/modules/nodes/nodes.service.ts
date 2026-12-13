@@ -713,6 +713,14 @@ export class NodesService {
           metadata: metadataPayload,
         },
       });
+      await this.eventLogService.logNodeEvent(
+        {
+          nodeId: newNodeId,
+          actorId: userId,
+          eventType: ActivityType.NODE_CREATED,
+        },
+        tx,
+      );
       // Recalcul progress parent (done/total)
       await this.recomputeParentProgress(tx, parent.id);
       return this.getNodeDetailUsing(tx, parent.id);
@@ -799,6 +807,22 @@ export class NodesService {
           ...workflowUpdate,
         },
       });
+      await this.eventLogService.logNodeEvent(
+        {
+          nodeId: child.id,
+          actorId: userId,
+          eventType: ActivityType.NODE_MOVED,
+          payload: {
+            fromColumnId: child.columnId,
+            fromColumnName: currentColumn?.name,
+            toColumnId: targetColumn.id,
+            toColumnName: targetColumn.name,
+            fromBehavior: behaviorKey,
+            toBehavior: targetColumn.behavior.key,
+          },
+        },
+        tx,
+      );
       await this.recomputeParentProgress(tx, parent.id);
 
       return this.getNodeDetailUsing(tx, parent.id);
@@ -6561,6 +6585,15 @@ export class NodesService {
             },
             data: { archivedAt: now, metadata: metadata.raw },
           });
+          if (result.count)
+            await this.eventLogService.logNodeEvent(
+              {
+                nodeId: node.id,
+                eventType: ActivityType.NODE_ARCHIVED,
+                payload: { automatic: true },
+              },
+              tx,
+            );
           return result.count === 1;
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },

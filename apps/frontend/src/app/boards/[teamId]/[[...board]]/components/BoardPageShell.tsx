@@ -594,6 +594,7 @@ function TeamBoardPageInner(){
         density: parsed.density === 'comfortable' ? 'comfortable' : 'compact',
         groupBy: parsed.groupBy === 'timeline' || parsed.groupBy === 'type' ? parsed.groupBy : 'project',
         preset: parsed.preset ?? defaults.preset,
+        ...(parsed.preset !== 'custom' ? getPresetRange(parsed.preset ?? defaults.preset) : {}),
         scope: parsed.scope === 'board' ? 'board' : 'subtree',
       });
     } catch {
