@@ -141,7 +141,12 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
             where.parentId === undefined || node.parentId === where.parentId;
           const matchColumn =
             where.columnId === undefined || node.columnId === where.columnId;
+          if (where.id && where.id !== node.id) return node;
           if (matchParent && matchColumn) {
+            if (data.blockedReminderDelivery) {
+              count++;
+              return { ...node, ...data };
+            }
             count += 1;
             const increment = data?.position?.increment ?? 0;
             return {
@@ -386,7 +391,7 @@ describe('NodesService ensureBoard auto-create', () => {
     });
 
     mailService = {
-      sendMail: jest.fn(async () => {}),
+      sendMail: jest.fn(async () => 'accepted'),
     };
     activityService = {
       logActivity: jest.fn(async () => {}),

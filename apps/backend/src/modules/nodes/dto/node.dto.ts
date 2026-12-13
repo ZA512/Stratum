@@ -193,6 +193,7 @@ export class NodeDto {
 
   @ApiProperty({ example: true })
   blockedReminderActive!: boolean;
+  blockedReminderStatus?: string | null;
 
   @ApiProperty({ example: '2025-02-10T10:00:00.000Z', nullable: true })
   blockedExpectedUnblockAt!: string | null;

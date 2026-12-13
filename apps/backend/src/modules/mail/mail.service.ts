@@ -4,6 +4,8 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { URL } from 'node:url';
 
+export class MailRejected extends Error {}
+
 type MailRecipientInput = {
   email: string;
   displayName?: string | null;
@@ -59,10 +61,10 @@ export class MailService {
     return this.provider !== 'disabled';
   }
 
-  async sendMail(options: MailSendOptions): Promise<void> {
+  async sendMail(options: MailSendOptions): Promise<'accepted' | 'skipped'> {
     if (this.provider === 'disabled') {
       this.logger.debug('Envoi d’email désactivé (provider manquant).');
-      return;
+      return 'skipped';
     }
 
     const sanitizedRecipients = options.to.filter((recipient) =>
@@ -71,13 +73,13 @@ export class MailService {
 
     if (!sanitizedRecipients.length) {
       this.logger.warn('Aucun destinataire fourni, email ignoré');
-      return;
+      return 'skipped';
     }
 
     const sender = this.resolveSender(options.from);
     if (!sender) {
       this.logger.warn('Aucun expéditeur configuré, email ignoré');
-      return;
+      return 'skipped';
     }
     const replyTo = this.resolveReplyTo(options.replyTo);
 
@@ -99,10 +101,11 @@ export class MailService {
         await this.dispatchBrevo(
           this.buildBrevoPayload(payload, sender, replyTo),
         );
-        return;
+        return 'accepted';
       }
 
       await this.dispatchWebhook(JSON.stringify(payload));
+      return 'accepted';
     } catch (error) {
       const err = error as Error;
       this.logger.error("Echec de l'envoi de mail", err.stack ?? err.message);
@@ -263,7 +266,7 @@ export class MailService {
               resolve();
             } else {
               reject(
-                new Error(
+                new MailRejected(
                   `Webhook mailer a répondu ${res.statusCode ?? 0}: ${responseBody}`,
                 ),
               );
@@ -283,8 +286,9 @@ export class MailService {
   }
 
   private dispatchBrevo(body: string): Promise<void> {
-    if (!this.brevoApiKey) {
-      return Promise.resolve();
+    const apiKey = this.brevoApiKey;
+    if (!apiKey) {
+      return Promise.reject(new MailRejected('Brevo non configuré'));
     }
 
     return new Promise((resolve, reject) => {
@@ -297,7 +301,7 @@ export class MailService {
             accept: 'application/json',
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body).toString(),
-            'api-key': this.brevoApiKey,
+            'api-key': apiKey,
           },
         },
         (res) => {
@@ -315,7 +319,7 @@ export class MailService {
               resolve();
             } else {
               reject(
-                new Error(
+                new MailRejected(
                   `Brevo a répondu ${res.statusCode ?? 0}: ${responseBody}`,
                 ),
               );

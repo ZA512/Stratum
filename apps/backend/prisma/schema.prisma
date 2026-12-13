@@ -232,6 +232,7 @@ model Node {
   blockedReminderEmails       String[]          @default([])
   blockedReminderIntervalDays Int?
   blockedReminderLastSentAt   DateTime?
+  blockedReminderDelivery     Json?
   blockedExpectedUnblockAt    DateTime?
   blockedSince                DateTime?
   isBlockResolved             Boolean           @default(false)

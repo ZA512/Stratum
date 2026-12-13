@@ -20,7 +20,7 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
-import { MailService } from '../mail/mail.service';
+import { MailService, MailRejected } from '../mail/mail.service';
 import { CreateNodeDto } from './dto/create-node.dto';
 import { NodeDto } from './dto/node.dto';
 import { NodeDetailDto } from './dto/node-detail.dto';
@@ -1404,7 +1404,8 @@ export class NodesService {
       (update as any).blockedReason = null;
       (update as any).blockedReminderEmails = [];
       (update as any).blockedReminderIntervalDays = null;
-      (update as any).blockedReminderLastSentAt = null;
+      update.blockedReminderLastSentAt = null;
+      update.blockedReminderDelivery = Prisma.DbNull;
       (update as any).blockedExpectedUnblockAt = null;
       (update as any).blockedSince = null;
       (update as any).isBlockResolved = false;
@@ -1415,7 +1416,8 @@ export class NodesService {
     ) {
       (update as any).blockedSince = new Date();
       (update as any).isBlockResolved = false;
-      (update as any).blockedReminderLastSentAt = null;
+      update.blockedReminderLastSentAt = null;
+      update.blockedReminderDelivery = Prisma.DbNull;
     }
     return update;
   }
@@ -1746,7 +1748,6 @@ export class NodesService {
     if (dto.blockedReminderIntervalDays !== undefined) {
       if (dto.blockedReminderIntervalDays === null) {
         (data as any).blockedReminderIntervalDays = null;
-        (data as any).blockedReminderLastSentAt = null;
       } else {
         const v = Number(dto.blockedReminderIntervalDays);
         if (!Number.isInteger(v) || v < 1 || v > 365)
@@ -1754,7 +1755,6 @@ export class NodesService {
             'blockedReminderIntervalDays invalide (1-365)',
           );
         (data as any).blockedReminderIntervalDays = v;
-        (data as any).blockedReminderLastSentAt = null;
       }
     }
     if (dto.blockedExpectedUnblockAt !== undefined) {
@@ -3376,10 +3376,13 @@ export class NodesService {
     }
   }
 
-  private async appendMailLog(entry: MailLogEntry): Promise<void> {
+  private async appendMailLog(entry: MailLogEntry) {
+    let outcome: 'accepted' | 'failed' | 'unknown' = 'unknown';
     try {
-      await this.deliverMail(entry);
+      outcome =
+        (await this.deliverMail(entry)) === 'accepted' ? 'accepted' : 'failed';
     } catch (error) {
+      if (error instanceof MailRejected) outcome = 'failed';
       const err = error as Error;
       this.logger.error(
         "Impossible d'envoyer le mail d'automatisation",
@@ -3388,7 +3391,7 @@ export class NodesService {
     }
 
     try {
-      await this.writeMailLog(entry);
+      await this.writeMailLog({ ...entry, outcome });
     } catch (error) {
       const err = error as Error;
       this.logger.error(
@@ -3396,6 +3399,7 @@ export class NodesService {
         err.stack ?? err.message,
       );
     }
+    return outcome;
   }
 
   private async logCommentEmail(params: {
@@ -3511,7 +3515,7 @@ export class NodesService {
     return Math.max(Math.floor(raw), 1);
   }
 
-  private async deliverMail(entry: MailLogEntry): Promise<void> {
+  private async deliverMail(entry: MailLogEntry) {
     const recipients = Array.isArray(entry.recipients)
       ? entry.recipients.filter((recipient) => recipient?.email)
       : [];
@@ -3536,7 +3540,7 @@ export class NodesService {
       Object.assign(metadata, payload.metadata);
     }
 
-    await this.mailService.sendMail({
+    return this.mailService.sendMail({
       to: recipients.map((recipient) => ({
         email: recipient.email,
         displayName: recipient.displayName,
@@ -5473,6 +5477,10 @@ export class NodesService {
         ? (node as any).blockedReminderLastSentAt.toISOString?.()
         : null,
       blockedReminderActive: metadata.workflow.blocked.reminderActive,
+      blockedReminderStatus:
+        typeof normalizeJson(node.blockedReminderDelivery)?.status === 'string'
+          ? String(normalizeJson(node.blockedReminderDelivery)?.status)
+          : null,
       blockedExpectedUnblockAt: (node as any).blockedExpectedUnblockAt
         ? (node as any).blockedExpectedUnblockAt.toISOString?.()
         : null,
@@ -6580,7 +6588,7 @@ export class NodesService {
   }
 
   private async processBlockedReminders(now: Date): Promise<void> {
-    const nodes = (await this.prisma.node.findMany({
+    const nodes = await this.prisma.node.findMany({
       where: {
         archivedAt: null,
         column: { behavior: { key: ColumnBehaviorKey.BLOCKED } },
@@ -6597,12 +6605,14 @@ export class NodesService {
         blockedReminderEmails: true,
         blockedReminderIntervalDays: true,
         blockedReminderLastSentAt: true,
+        blockedReminderDelivery: true,
+        updatedAt: true,
         blockedSince: true,
         blockedReason: true,
         isBlockResolved: true,
         column: { select: { boardId: true } },
       },
-    })) as any;
+    });
 
     if (!nodes.length) {
       return;
@@ -6630,12 +6640,47 @@ export class NodesService {
       const dueMs = baselineMs + intervalDays * DAY_IN_MS;
       if (dueMs > nowMs) continue;
 
-      await this.prisma.node.update({
-        where: { id: node.id },
-        data: { blockedReminderLastSentAt: now } as any,
+      // A transport timeout is indeterminate. Never replay a claimed or unknown send.
+      const prev = normalizeJson(node.blockedReminderDelivery);
+      const cycle = baseline.toISOString();
+      const retry = prev?.cycle === cycle;
+      const attempts = retry ? Number(prev.attempts) : 0;
+      if (
+        retry &&
+        (prev.status !== 'failed' ||
+          attempts >= 3 ||
+          nowMs - Date.parse(String(prev.attemptedAt)) < 3600000)
+      )
+        continue;
+      const accepted = new Set<string>();
+      if (retry && Array.isArray(prev.accepted)) {
+        for (const email of prev.accepted)
+          if (typeof email === 'string') accepted.add(email);
+      }
+      const claim = {
+        cycle,
+        attemptedAt: nowIso,
+        attempts: attempts + 1,
+        status: 'pending',
+        accepted: [...accepted],
+        id: randomUUID(),
+      };
+      const reserved = await this.prisma.node.updateMany({
+        where: {
+          id: node.id,
+          updatedAt: node.updatedAt,
+          archivedAt: null,
+          isBlockResolved: false,
+          blockedReminderDelivery: {
+            equals: node.blockedReminderDelivery ?? Prisma.DbNull,
+          },
+        },
+        data: { blockedReminderDelivery: claim },
       });
-
+      if (!reserved.count) continue;
+      let status = 'accepted';
       for (const baseRecipient of recipients) {
+        if (accepted.has(baseRecipient.email)) continue;
         const recipient = await this.resolveBlockedReminderRecipient({
           email: baseRecipient.email,
           node: {
@@ -6648,7 +6693,7 @@ export class NodesService {
           },
         });
 
-        await this.appendMailLog({
+        const outcome = await this.appendMailLog({
           id: randomUUID(),
           timestamp: nowIso,
           type: 'blocked-auto-reminder',
@@ -6664,7 +6709,20 @@ export class NodesService {
             },
           ],
         });
+        if (outcome === 'accepted') accepted.add(baseRecipient.email);
+        else if (status !== 'unknown') status = outcome;
       }
+      await this.prisma.node.updateMany({
+        where: { id: node.id, blockedReminderDelivery: { equals: claim } },
+        data: {
+          blockedReminderDelivery: {
+            ...claim,
+            status,
+            accepted: [...accepted],
+          },
+          ...(status === 'accepted' ? { blockedReminderLastSentAt: now } : {}),
+        },
+      });
     }
   }
 

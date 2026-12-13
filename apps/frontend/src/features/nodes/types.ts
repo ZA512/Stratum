@@ -65,6 +65,7 @@ export type NodeDetail = {
   blockedReminderIntervalDays: number | null;
   blockedReminderLastSentAt: string | null;
   blockedReminderActive: boolean;
+  blockedReminderStatus?: string | null;
   blockedExpectedUnblockAt: string | null;
   blockedSince: string | null;
   isBlockResolved: boolean;

@@ -2222,6 +2222,11 @@ export const TaskDrawer: React.FC = () => {
                               </p>
                             )}
 
+                            {detail?.blockedReminderStatus && detail.blockedReminderStatus !== 'accepted' && (
+                              <p role="status">{detail.blockedReminderStatus === 'failed'
+                                ? 'Relance en échec ou transport indisponible. Vérifier les destinataires.'
+                                : 'Tentative de relance sans confirmation. Vérifier avant tout nouvel envoi.'}</p>
+                            )}
                             {detail?.blockedReminderLastSentAt && (
                               <p className="text-xs text-[color:var(--color-task-label)] flex items-center gap-1.5">
                                 <span className="material-symbols-outlined text-[16px]">mail</span> {tBoard('taskDrawer.blocked.lastReminder', { date: formatDateLong(detail.blockedReminderLastSentAt) })}

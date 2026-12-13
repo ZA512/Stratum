@@ -230,3 +230,73 @@ test('guest can see and restore only a personal placement, not the source archiv
     [],
   );
 });
+test('concurrent ticks, identical save, failure and retry only for rejected recipients', async () => {
+  const { nodes, user, mail, parent, move, child } = await fixture();
+  const id = await child();
+  await move(parent, id, 'BLOCKED');
+  await nodes.updateNode(
+    id,
+    {
+      blockedReminderEmails: ['ok@example.invalid', 'fail@example.invalid'],
+      blockedReminderIntervalDays: 3,
+    },
+    user,
+  );
+  await patch(id, { blockedSince: date(-4) });
+  const sent = [];
+  mail.sendMail = async ({ to }) => {
+    sent.push(to[0].email);
+    return to[0].email.startsWith('fail') ? 'skipped' : 'accepted';
+  };
+  const t = new Date();
+  await Promise.all([
+    nodes.runWorkflowAutomation(t),
+    nodes.runWorkflowAutomation(t),
+  ]);
+  assert.equal(sent.length, 2);
+  assert.equal((await read(id)).blockedReminderLastSentAt, null);
+  assert.equal((await read(id)).blockedReminderDelivery.status, 'failed');
+  mail.sendMail = async ({ to }) => {
+    sent.push(to[0].email);
+    return 'accepted';
+  };
+  await nodes.runWorkflowAutomation(date(1));
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2], 'fail@example.invalid');
+  const success = (await read(id)).blockedReminderLastSentAt;
+  assert.ok(success);
+  await nodes.updateNode(id, { blockedReminderIntervalDays: 3 }, user);
+  assert.deepEqual((await read(id)).blockedReminderLastSentAt, success);
+  await nodes.runWorkflowAutomation(date(2));
+  assert.equal(sent.length, 3);
+  await nodes.updateNode(id, { isBlockResolved: true }, user);
+  await nodes.runWorkflowAutomation(date(8));
+  assert.equal(sent.length, 3);
+});
+test('an uncertain outcome is visible and never automatically replayed', async () => {
+  const { nodes, user, mail, parent, move, child } = await fixture();
+  const id = await child();
+  await move(parent, id, 'BLOCKED');
+  await nodes.updateNode(
+    id,
+    {
+      blockedReminderEmails: ['lost@example.invalid'],
+      blockedReminderIntervalDays: 2,
+    },
+    user,
+  );
+  await patch(id, { blockedSince: date(-3) });
+  let calls = 0;
+  mail.sendMail = async () => {
+    calls++;
+    throw new Error('test timeout');
+  };
+  await nodes.runWorkflowAutomation(new Date());
+  await nodes.runWorkflowAutomation(date(4));
+  assert.equal(
+    (await nodes.getNodeDetail(id)).blockedReminderStatus,
+    'unknown',
+  );
+  assert.equal((await read(id)).blockedReminderLastSentAt, null);
+  assert.equal(calls, 1);
+});
