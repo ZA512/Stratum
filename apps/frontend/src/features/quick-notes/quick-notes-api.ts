@@ -15,6 +15,7 @@ export type QuickNote = {
 };
 
 export type QuickNoteList = {
+  retentionDays?:number;
   items: QuickNote[];
   count: number;
 };
@@ -27,7 +28,11 @@ export type QuickNoteBoard = {
 };
 
 export async function fetchOpenQuickNotes(): Promise<QuickNoteList> {
-  const response = await apiGet("quick-notes?status=open", {
+  return listNotes('open');
+}
+
+export async function listNotes(status:'treated'|'open'):Promise<QuickNoteList>{
+  const response = await apiGet(`quick-notes?status=${status}`, {
     cache: "no-store",
   });
 
@@ -83,10 +88,15 @@ export async function treatQuickNote(id: string): Promise<QuickNote> {
   const response = await apiPost(`quick-notes/${id}/treat`);
 
   if (!response.ok) {
-    throw await parseQuickNotesError(response, "Impossible d'archiver la note");
+    throw await parseQuickNotesError(response, "Impossible de traiter la note");
   }
 
   return (await response.json()) as QuickNote;
+}
+
+export async function reopenQuickNote(id:string):Promise<void>{
+  const response=await apiPost(`quick-notes/${id}/reopen`);
+  if(!response.ok) throw await parseQuickNotesError(response,"Impossible de rouvrir cette note");
 }
 
 export async function attachQuickNote(id: string, kanbanId: string | null): Promise<QuickNote> {

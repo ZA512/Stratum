@@ -66,14 +66,14 @@ export class QuickNotesController {
     @CurrentUser() user: AuthenticatedUser,
     @Query('status') status?: string,
   ): Promise<QuickNoteListDto> {
-    if (status && status !== 'open') {
+    if (status && status !== 'open' && status !== 'treated') {
       throw new BadRequestException('Statut invalide.');
     }
-    return this.quickNotesService.listOpen(user.id);
+    return this.quickNotesService.listOpen(user.id, status === 'treated');
   }
 
   @Post(':id/treat')
-  @ApiOperation({ summary: 'Archiver une note rapide' })
+  @ApiOperation({ summary: 'Marquer une note comme traitée' })
   @ApiParam({ name: 'id', example: 'note_123' })
   @ApiOkResponse({ type: QuickNoteDto })
   treat(
@@ -81,6 +81,15 @@ export class QuickNotesController {
     @Param('id') id: string,
   ): Promise<QuickNoteDto> {
     return this.quickNotesService.treat(user.id, id);
+  }
+
+  @Post(':id/reopen')
+  @HttpCode(204)
+  @ApiOperation({
+    summary: 'Remettre une note traitée dans les notes à traiter',
+  })
+  reopen(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.quickNotesService.reopen(user.id, id);
   }
 
   @Post(':id/attach')
@@ -117,7 +126,7 @@ export class QuickNotesController {
   @Post('cleanup')
   @HttpCode(200)
   @ApiOperation({
-    summary: 'Supprimer les notes archivées depuis plus de 7 jours',
+    summary: 'Supprimer les notes traitées au-delà du délai configuré',
   })
   @ApiOkResponse({ type: QuickNoteCleanupDto })
   async cleanup(

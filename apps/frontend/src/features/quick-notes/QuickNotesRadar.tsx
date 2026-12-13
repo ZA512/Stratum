@@ -226,7 +226,6 @@ export function QuickNotesRadar() {
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-              {openCount > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -235,9 +234,8 @@ export function QuickNotesRadar() {
                   }}
                   className="app-pill rounded-full px-4 py-2 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent/10"
                 >
-                  Traitement des entrées
+                  Notes à traiter et traitées
                 </button>
-              )}
 
               <div className="ml-auto flex items-center gap-2">
                 <button

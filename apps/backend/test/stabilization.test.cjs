@@ -313,3 +313,20 @@ test('badge and RACI share the same personal tree', async () => {
   assert.deepEqual(tree.find((node) => node.id === id).assigneeIds, []);
   assert.equal((await boards.getDueSummary(root, user)).total, 3);
 });
+test('treated note can be reopened once by owner even after eight days', async () => {
+  const { user } = await fixture(),
+    other = await fixture();
+  const note = await notes.create(user, { type: 'DONE', text: 'Fait' });
+  await notes.treat(user, note.id);
+  await db.quickNote.update({
+    where: { id: note.id },
+    data: { treatedAt: date(-8) },
+  });
+  assert.equal((await notes.listOpen(user)).count, 0);
+  assert.equal((await notes.listOpen(user, true)).items[0].id, note.id);
+  assert.equal((await notes.listOpen(other.user, true)).count, 0);
+  await assert.rejects(notes.reopen(other.user, note.id), { status: 404 });
+  await notes.reopen(user, note.id);
+  await assert.rejects(notes.reopen(user, note.id), { status: 404 });
+  assert.equal((await notes.listOpen(user)).items[0].text, 'Fait');
+});

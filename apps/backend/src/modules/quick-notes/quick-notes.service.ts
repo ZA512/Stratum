@@ -24,10 +24,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export class QuickNotesService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listOpen(userId: string): Promise<QuickNoteListDto> {
+  private retentionDays() {
+    const days = Number(process.env.QUICK_NOTES_RETENTION_DAYS);
+    return Number.isSafeInteger(days) && days > 0 && days <= 100000 ? days : 30;
+  }
+
+  async listOpen(userId: string, treated = false): Promise<QuickNoteListDto> {
     const notes = await this.prisma.quickNote.findMany({
-      where: { userId, treatedAt: null },
-      orderBy: { createdAt: 'asc' },
+      where: { userId, treatedAt: treated ? { not: null } : null },
+      orderBy: treated ? { treatedAt: 'desc' } : { createdAt: 'asc' },
       include: {
         kanban: {
           select: {
@@ -56,6 +61,7 @@ export class QuickNotesService {
     return {
       items,
       count: items.length,
+      retentionDays: this.retentionDays(),
     };
   }
 
@@ -106,6 +112,14 @@ export class QuickNotesService {
     });
 
     return this.toDto(note);
+  }
+
+  async reopen(userId: string, id: string): Promise<void> {
+    const result = await this.prisma.quickNote.updateMany({
+      where: { id, userId, treatedAt: { not: null } },
+      data: { treatedAt: null },
+    });
+    if (!result.count) throw new NotFoundException('Note traitée introuvable.');
   }
 
   async treat(userId: string, id: string): Promise<QuickNoteDto> {
@@ -256,7 +270,7 @@ export class QuickNotesService {
   }
 
   async cleanup(userId: string): Promise<number> {
-    const cutoff = new Date(Date.now() - 7 * DAY_MS);
+    const cutoff = new Date(Date.now() - this.retentionDays() * DAY_MS);
     const result = await this.prisma.quickNote.deleteMany({
       where: {
         userId,

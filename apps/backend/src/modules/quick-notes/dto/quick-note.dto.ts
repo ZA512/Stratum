@@ -31,6 +31,8 @@ export class QuickNoteDto {
 }
 
 export class QuickNoteListDto {
+  @ApiProperty({ example: 30 })
+  retentionDays!: number;
   @ApiProperty({ type: QuickNoteDto, isArray: true })
   items!: QuickNoteDto[];
 

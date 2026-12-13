@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  attachQuickNote,
+  attachQuickNote, listNotes, reopenQuickNote,
   cleanupQuickNotes,
   createQuickNote,
   fetchOpenQuickNotes,
@@ -46,7 +46,7 @@ export function useCreateQuickNote() {
       queryClient.setQueryData<QuickNoteList>(OPEN_NOTES_KEY, (prev) => {
         if (!prev) return { items: [created], count: 1 };
         return {
-          items: [...prev.items, created],
+          ...prev, items: [...prev.items, created],
           count: prev.count + 1,
         };
       });
@@ -64,7 +64,7 @@ export function useTreatQuickNote() {
       const previous = queryClient.getQueryData<QuickNoteList>(OPEN_NOTES_KEY);
       if (previous) {
         queryClient.setQueryData<QuickNoteList>(OPEN_NOTES_KEY, {
-          items: previous.items.filter((note) => note.id !== id),
+          ...previous, items: previous.items.filter((note) => note.id !== id),
           count: Math.max(0, previous.count - 1),
         });
       }
@@ -76,7 +76,7 @@ export function useTreatQuickNote() {
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: OPEN_NOTES_KEY });
+      queryClient.invalidateQueries({ queryKey: ["quick-notes"] });
     },
   });
 }
@@ -99,9 +99,20 @@ export function useAttachQuickNote() {
   });
 }
 
+export function useTreatedNotes(enabled:boolean,userId?:string){
+  return useQuery({queryKey:['quick-notes','treated',userId],queryFn:()=>listNotes('treated'),enabled});
+}
+
+export function useReopenNote(){
+  const client=useQueryClient();
+  return useMutation({mutationFn:reopenQuickNote,onSettled:()=>client.invalidateQueries({queryKey:['quick-notes']})});
+}
+
 export function useCleanupQuickNotes() {
+  const client=useQueryClient();
   return useMutation({
     mutationFn: cleanupQuickNotes,
+    onSuccess:({deleted})=>{ if(deleted) void client.invalidateQueries({queryKey:['quick-notes','treated']}); },
   });
 }
 
