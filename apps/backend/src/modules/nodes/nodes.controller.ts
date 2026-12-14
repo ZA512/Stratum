@@ -322,15 +322,17 @@ export class NodesController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Restaure une tâche archivée dans sa colonne d’origine',
+    summary:
+      'Restaure une tâche archivée dans sa colonne d’origine ou une destination explicite si elle a disparu',
   })
   @ApiParam({ name: 'nodeId', example: 'node_123' })
   @ApiOkResponse({ type: NodeDto })
   restoreNode(
     @CurrentUser() user: AuthenticatedUser,
     @Param('nodeId') nodeId: string,
+    @Body('targetColumnId') targetColumnId?: string,
   ): Promise<NodeDto> {
-    return this.nodesService.restoreNode(nodeId, user.id);
+    return this.nodesService.restoreNode(nodeId, user.id, targetColumnId);
   }
 
   @Patch(':nodeId')

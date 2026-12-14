@@ -380,6 +380,12 @@ export const ColumnPanel = React.forwardRef<HTMLDivElement, ColumnPanelProps>(fu
                   className="app-toolbar w-full rounded-xl p-3 text-left transition hover:border-accent/40 hover:bg-surface"
                 >
                   <p className="text-sm font-semibold">{node.shortId ? `#${node.shortId} ` : ''}{node.title}</p>
+                  {node.lastKnownColumnId !== column.id && (
+                    <p className="text-xs">Colonne d’origine introuvable. Ouvrir puis modifier pour choisir la destination.</p>
+                  )}
+                  {node.lastKnownBehavior !== 'DONE' && (
+                    <p className="text-xs">{node.lastKnownBehavior ? 'Archivée sans clôture' : 'État à vérifier'}</p>
+                  )}
                   <p className="text-xs text-muted">{node.archivedAt
                     ? tBoard('columns.archived.list.archivedAt', { date: new Date(node.archivedAt).toLocaleString(locale) })
                     : tBoard('columns.archived.list.noArchivedAt')}</p>

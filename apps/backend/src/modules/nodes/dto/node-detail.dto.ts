@@ -64,6 +64,7 @@ export class NodeSummaryDto {
 
 export class NodeDetailDto extends NodeDto {
   columnBoardId?: string;
+  restoreColumns?: Array<{ id: string; name: string }>;
   doneArchiveAfterDays?: number | null;
   @ApiProperty({ type: NodeAssignmentDto, isArray: true })
   assignments!: NodeAssignmentDto[];

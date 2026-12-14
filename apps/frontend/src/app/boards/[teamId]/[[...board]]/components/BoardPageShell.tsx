@@ -1361,8 +1361,9 @@ function TeamBoardPageInner(){
 
   // Exposer la fonction de rafraichissement via un event custom
   useEffect(() => {
-    const handleRefreshArchived = (event: CustomEvent<{ columnId: string }>) => {
-      void refreshArchivedNodesForColumn(event.detail.columnId);
+    const handleRefreshArchived = (event: CustomEvent<{ columnId: string | null }>) => {
+      const columnId = event.detail.columnId ?? archivedColumnIdRef.current;
+      if (columnId) void refreshArchivedNodesForColumn(columnId);
     };
     window.addEventListener('refreshArchivedNodes', handleRefreshArchived as EventListener);
     return () => {

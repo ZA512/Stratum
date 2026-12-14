@@ -31,11 +31,12 @@ function createMockPrisma(existingCtx?: MockCtx): PrismaService & any {
   const client: any = {
     _ctx: ctx,
     node: {
-      findUnique: jest.fn(async ({ where, include }) => {
+      findUnique: jest.fn(async ({ where, include, select }) => {
         const n = ctx.node.find((node) => node.id === where.id);
         if (!n) return null;
 
         const withBase = { ...n };
+        if (select?.team) withBase.team = { isPersonal: false };
 
         if (include?.board) {
           const boardRecord = ctx.board.find(

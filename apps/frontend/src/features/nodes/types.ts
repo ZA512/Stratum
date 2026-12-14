@@ -45,6 +45,7 @@ export type NodeComment = {
 
 export type NodeDetail = {
   columnBoardId?: string;
+  restoreColumns?: Array<{ id: string; name: string }>;
   doneArchiveAfterDays?: number | null;
   id: string;
   shortId: number;

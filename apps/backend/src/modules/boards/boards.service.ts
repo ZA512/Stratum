@@ -99,6 +99,18 @@ type DueSummaryOptions = {
   includeDone: boolean;
 };
 
+// Ne change jamais l'origine enregistrée. Ce regroupement sert uniquement à la consultation.
+function archiveBucket(
+  columns: Array<{ id: string; behavior: { key: ColumnBehaviorKey } }>,
+  origin: string | null | undefined,
+) {
+  return (
+    columns.find((c) => c.id === origin)?.id ??
+    columns.find((c) => c.behavior.key === ColumnBehaviorKey.BACKLOG)?.id ??
+    columns[0]?.id
+  );
+}
+
 @Injectable()
 export class BoardsService {
   private readonly logger = new Logger(BoardsService.name);
@@ -736,14 +748,20 @@ export class BoardsService {
     const archivedNodes = isOtherPersonalBoard
       ? []
       : await prisma.node.findMany({
-          where: { parentId: board.nodeId, archivedAt: { not: null } },
+          where: {
+            parentId: board.nodeId,
+            archivedAt: { not: null },
+            OR: [{ columnId: null }, { column: { boardId: board.id } }],
+          },
           select: { metadata: true, columnId: true },
         });
     const archivedCounts = new Map<string, number>();
     for (const archived of archivedNodes) {
       const workflow = this.parseWorkflowMetadata(archived.metadata ?? null);
-      // Utiliser lastKnownColumnId OU columnId actuel
-      const targetColumnId = archived.columnId ?? workflow.lastKnownColumnId;
+      const targetColumnId = archiveBucket(
+        board.columns,
+        archived.columnId ?? workflow.lastKnownColumnId,
+      );
       if (targetColumnId) {
         archivedCounts.set(
           targetColumnId,
@@ -1154,15 +1172,7 @@ export class BoardsService {
       where: {
         parentId: board.nodeId,
         archivedAt: { not: null },
-        OR: [
-          {
-            metadata: {
-              path: ['workflow', 'backlog', 'lastKnownColumnId'],
-              equals: columnId,
-            },
-          },
-          { columnId },
-        ],
+        OR: [{ columnId: null }, { columnId }],
       },
       select: {
         id: true,
@@ -1198,7 +1208,10 @@ export class BoardsService {
           dueAt: node.dueAt ? node.dueAt.toISOString() : null,
         } satisfies ArchivedBoardNodeDto;
       })
-      .filter((entry) => entry.lastKnownColumnId === columnId)
+      .filter(
+        (entry) =>
+          archiveBucket(board.columns, entry.lastKnownColumnId) === columnId,
+      )
       .concat(personal);
   }
 

@@ -13,11 +13,13 @@ test('archives open the selected card once in consultation mode', () => {
       cards={[]}
       displayOptions={{}}
       viewMode="archived"
-      archivedNodes={[{ id: 'a', title: 'Dossier clos' }]}
+      archivedNodes={[{ id: 'a', title: 'Dossier clos', lastKnownColumnId: 'removed', lastKnownBehavior: 'BACKLOG' }]}
       onOpenCardView={view}
       onOpenCardEdit={edit}
     />,
   );
+  expect(screen.getByText(/Colonne d’origine introuvable/)).toBeTruthy();
+  expect(screen.getByText('Archivée sans clôture')).toBeTruthy();
   fireEvent.click(screen.getByText('Dossier clos'));
   expect(view.mock.calls).toEqual([['a']]);
   expect(edit).not.toHaveBeenCalled();

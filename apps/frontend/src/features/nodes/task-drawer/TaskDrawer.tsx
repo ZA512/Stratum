@@ -8,6 +8,7 @@ import { ChildTasksSection } from './ChildTasksSection';
 import { CommentsSection } from './CommentsSection';
 import {
   updateNode,
+  restoreNode,
   deleteNode as apiDeleteNode,
   fetchBlockedReminderPreview,
   type BlockedReminderPreview,
@@ -462,10 +463,14 @@ export const TaskDrawer: React.FC = () => {
 
   const [resettingArchiveCounter, setResettingArchiveCounter] = useState(false);
 
+  const [restoreColumn, setRestoreColumn] = useState('');
+  useEffect(() => setRestoreColumn(''), [detail?.id, detail?.archivedAt]);
+
   const handleArchiveCard = useCallback(async () => {
     if (!detail || !accessToken) return;
     
     const isArchived = !!detail.archivedAt;
+    if (isArchived && detail.restoreColumns && !detail.restoreColumns.some(c => c.id === restoreColumn)) return;
     const confirmMessage = isArchived 
       ? tBoard('taskDrawer.confirm.unarchive')
       : tBoard('taskDrawer.confirm.archive');
@@ -475,12 +480,16 @@ export const TaskDrawer: React.FC = () => {
     setSaving(true);
     try {
       const newArchivedAt = isArchived ? null : new Date().toISOString();
-      await updateNode(detail.id, { archivedAt: newArchivedAt }, accessToken);
-  success(isArchived ? tBoard('taskDrawer.toasts.unarchived') : tBoard('taskDrawer.toasts.archived'));
+      if (isArchived && detail.restoreColumns) {
+        await restoreNode(detail.id, accessToken, restoreColumn);
+      } else {
+        await updateNode(detail.id, { archivedAt: newArchivedAt }, accessToken);
+      }
+      success(isArchived ? tBoard('taskDrawer.toasts.unarchived') : tBoard('taskDrawer.toasts.archived'));
       await refresh();
       
       // Si on désarchive, émettre un événement pour rafraîchir la liste des archivés
-      if (isArchived && detail.columnId) {
+      if (isArchived) {
         window.dispatchEvent(new CustomEvent('refreshArchivedNodes', { 
           detail: { columnId: detail.columnId } 
         }));
@@ -488,12 +497,13 @@ export const TaskDrawer: React.FC = () => {
       
       close();
       refreshActiveBoard();
-    } catch {
-      toastError(isArchived ? tBoard('taskDrawer.errors.unarchiveFailed') : tBoard('taskDrawer.errors.archiveFailed'));
+    } catch (error) {
+      toastError(error instanceof Error ? error.message :
+        isArchived ? tBoard('taskDrawer.errors.unarchiveFailed') : tBoard('taskDrawer.errors.archiveFailed'));
     } finally {
       setSaving(false);
     }
-  }, [detail, accessToken, success, refresh, close, refreshActiveBoard, toastError, tBoard]);
+  }, [detail, accessToken, restoreColumn, success, refresh, close, refreshActiveBoard, toastError, tBoard]);
 
   const handleResetArchiveCounter = useCallback(async () => {
     if (!detail || !accessToken || !board?.id) return;
@@ -1510,10 +1520,24 @@ export const TaskDrawer: React.FC = () => {
                   </>
                 ) : (
                   <>
+                    {detail?.archivedAt && detail.restoreColumns && (
+                      <label className="flex flex-col gap-1 text-xs">
+                        Colonne d’origine introuvable
+                        <select
+                          className="max-w-48 rounded border border-border bg-card p-1"
+                          value={restoreColumn}
+                          onChange={event => setRestoreColumn(event.target.value)}
+                          disabled={saving}
+                        >
+                          <option value="">Choisir la destination</option>
+                          {detail.restoreColumns.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
+                        </select>
+                      </label>
+                    )}
                     <button
                       type="button"
                       onClick={handleArchiveCard}
-                      disabled={saving || !detail}
+                      disabled={saving || !detail || (!!detail.restoreColumns && !detail.restoreColumns.some(c => c.id === restoreColumn))}
                       className={`rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wide transition disabled:opacity-50 disabled:cursor-not-allowed ${
                         detail?.archivedAt
                           ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-600 hover:border-cyan-500 hover:bg-cyan-500/20 dark:text-cyan-400'

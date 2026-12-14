@@ -2744,7 +2744,11 @@ export class NodesService {
     // Note: pas de log ici car les logs sont supprimés en cascade avec la tâche
   }
 
-  async restoreNode(nodeId: string, userId: string): Promise<NodeDto> {
+  async restoreNode(
+    nodeId: string,
+    userId: string,
+    requestedColumnId?: string,
+  ): Promise<NodeDto> {
     const archived = await this.prisma.node.findUnique({
       where: { id: nodeId },
       select: {
@@ -2812,6 +2816,7 @@ export class NodesService {
             teamId: true,
             workspaceId: true,
             archivedAt: true,
+            board: { select: { ownerUserId: true } },
             column: { select: { behavior: { select: { key: true } } } },
           },
         });
@@ -2820,25 +2825,36 @@ export class NodesService {
           throw new NotFoundException('Parent introuvable');
         }
 
+        if (
+          parent.workspaceId !== freshNode.workspaceId ||
+          parent.teamId !== freshNode.teamId ||
+          freshNode.workspaceId !== archived.workspaceId ||
+          freshNode.teamId !== archived.teamId ||
+          (parent.board?.ownerUserId && parent.board.ownerUserId !== userId)
+        ) {
+          throw new ForbiddenException('Rattachement de tableau incohérent');
+        }
+        await nodeReadAccess(tx, nodeId, userId);
         const { columns } = await this.ensureBoardWithColumns(tx, parent);
         const metadata = this.extractMetadata(
           freshNode as unknown as NodeModel,
         );
-        const targetColumnId =
+        const originId =
           freshNode.columnId ?? metadata.workflow.backlog.lastKnownColumnId;
-
-        if (!targetColumnId) {
-          throw new BadRequestException(
-            'Impossible de déterminer la colonne d’origine',
-          );
+        const origin = columns.find((c) => c.id === originId);
+        if (!origin && freshNode.columnId) {
+          throw new ConflictException('Colonne étrangère au tableau parent');
         }
-
-        const targetColumn = columns.find(
-          (column) => column.id === targetColumnId,
-        );
-
-        if (!targetColumn) {
-          throw new NotFoundException('Colonne cible introuvable');
+        const targetColumn =
+          origin ?? columns.find((c) => c.id === requestedColumnId);
+        if (
+          !targetColumn ||
+          (requestedColumnId !== undefined &&
+            targetColumn.id !== requestedColumnId)
+        ) {
+          throw new BadRequestException(
+            'Choisir une colonne de restauration valide dans le tableau parent',
+          );
         }
 
         if (targetColumn.behavior.key === ColumnBehaviorKey.DONE) {
@@ -3070,6 +3086,32 @@ export class NodesService {
       result.columnBoardId = placement.column.boardId;
       result.doneArchiveAfterDays = null;
       result.doneArchiveScheduledAt = null;
+    } else if (
+      !placement &&
+      result.archivedAt &&
+      result.parentId &&
+      !result.columnId
+    ) {
+      const parentBoard = await this.prisma.board.findUnique({
+        where: { nodeId: result.parentId },
+        select: {
+          ownerUserId: true,
+          node: { select: { teamId: true, workspaceId: true } },
+          columns: {
+            select: { id: true, name: true },
+            orderBy: { position: 'asc' },
+          },
+        },
+      });
+      if (
+        parentBoard &&
+        parentBoard.node.workspaceId === result.workspaceId &&
+        parentBoard.node.teamId === result.teamId &&
+        (!parentBoard.ownerUserId || parentBoard.ownerUserId === userId) &&
+        !parentBoard.columns.some((c) => c.id === result.lastKnownColumnId)
+      ) {
+        result.restoreColumns = parentBoard.columns;
+      }
     }
     return result;
   }

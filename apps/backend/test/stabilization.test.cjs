@@ -532,8 +532,64 @@ test('Nest card and report HTTP routes enforce the current session', async () =>
         .auth(jwt.sign({ sub: user }), { type: 'bearer' })
         .expect(200);
     }
+    const targetColumnId = (await read(id)).columnId;
+    await patch(id, { archivedAt: new Date(), columnId: null, metadata: {} });
+    const restore = () => http.post('/nodes/' + id + '/restore');
+    await restore().send({ targetColumnId }).expect(401);
+    await restore()
+      .auth(jwt.sign({ sub: other.user }), { type: 'bearer' })
+      .send({ targetColumnId })
+      .expect(403);
+    await restore()
+      .auth(jwt.sign({ sub: user }), { type: 'bearer' })
+      .send({})
+      .expect(400);
+    await restore()
+      .auth(jwt.sign({ sub: user }), { type: 'bearer' })
+      .send({ targetColumnId })
+      .expect(201);
+    assert.equal((await read(id)).columnId, targetColumnId);
   } finally {
     await app.close();
     passport.unuse('jwt');
   }
+});
+test('legacy detached archive stays discoverable and needs an explicit same-board destination', async () => {
+  const { nodes, user, parent, root, child, column } = await fixture();
+  const p = await child(),
+    id = await child();
+  await child(p);
+  const col = await column(parent, 'BACKLOG');
+  await patch(id, {
+    columnId: null,
+    archivedAt: new Date(),
+    metadata: { workflow: { backlog: { lastKnownColumnId: 'removed' } } },
+  });
+  const detail = await nodes.getNodeDetail(id, user);
+  assert.ok(detail.restoreColumns.some((c) => c.id === col));
+  assert.equal(
+    (await boards.listArchivedNodes(root, col, user)).filter((n) => n.id === id)
+      .length,
+    1,
+  );
+  assert.equal(
+    (await boards.getBoardWithNodes(root, user)).columns.find(
+      (c) => c.id === col,
+    ).badges.archived,
+    1,
+  );
+  assert.equal(
+    (await boards.listArchivedNodes(root, await column(parent, 'DONE'), user))
+      .length,
+    0,
+  );
+  await assert.rejects(nodes.restoreNode(id, user), { status: 400 });
+  await assert.rejects(nodes.restoreNode(id, user, await column(p, 'BACKLOG')));
+  assert.ok((await read(id)).archivedAt);
+  await db.column.update({ where: { id: col }, data: { wipLimit: 1 } });
+  await assert.rejects(nodes.restoreNode(id, user, col), { status: 409 });
+  await db.column.update({ where: { id: col }, data: { wipLimit: 2 } });
+  await nodes.restoreNode(id, user, col);
+  assert.equal((await read(id)).columnId, col);
+  assert.equal((await read(id)).archivedAt, null);
 });

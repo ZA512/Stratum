@@ -335,9 +335,11 @@ export async function deleteNode(
 export async function restoreNode(
   nodeId: string,
   accessToken: string,
+  targetColumnId?: string,
 ): Promise<NodeDetail> {
   const response = await authenticatedFetch(`${API_BASE_URL}/nodes/${nodeId}/restore`, {
     method: 'POST',
+    body: targetColumnId ? JSON.stringify({ targetColumnId }) : undefined,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
