@@ -66,3 +66,27 @@ Fichiers boards.service, nodes.service et sa spec, nodes.controller, dto/node-de
 Le test Chromium à 390 px de large a reproduit une erreur de chargement dans la Liste. Une demande de fil d’Ariane privé recevait un refus légitime après chargement du placement. Le test PostgreSQL a aussi retrouvé le titre privé dans les données du tableau invité. Le serveur signale maintenant le périmètre restreint par `placementsOnly` et affiche « Mes cartes partagées ». Le client ne demande pas les ancêtres pour ce périmètre. Les clés des requêtes de tableaux, racines et chemins distinguent les utilisateurs. Les accès au fil d’Ariane privé restent refusés.
 
 Fichiers boards.service, dto/board-with-nodes, stabilization.test.cjs, boards-api, board-data-provider, BoardListView et stabilization.test.jsx. Nouvelle assertion Vitest sur l’absence de requête privée, contrôle du titre et du refus dans PostgreSQL. Vérification sous Chromium des cartes dues du propriétaire et de l’unique carte autorisée pour l’invité. Pas de migration.
+
+## Lot 3 · Changement de compte
+
+Dans un même navigateur, le test de changement de compte avec conservation du client de requêtes montrait encore la note du premier compte au second. Les clés des notes ouvertes et des suggestions de tableaux incluent maintenant l’utilisateur comme celles des notes traitées. Un changement de compte réinitialise la commande d’annulation. Le test échouait avant correction et passe désormais. Fichiers useQuickNotes, QuickNotesDock et quick-notes.test.jsx. Aucune migration supplémentaire.
+
+## Bilan de la branche et opérations avant déploiement
+
+Les quatre lots ont été implémentés. La validation locale porte sur les parcours autorisés. Tests du 14 décembre en fuseau Europe/Paris, sur base temporaire, sans courrier réel, purge ni intervention en production.
+
+| Contrôle | Résultat |
+| --- | --- |
+| Jest en série sans cache, huit suites du périmètre | 46/46 |
+| Vitest, huit fichiers du périmètre | 30/30 |
+| PostgreSQL et HTTP Nest, test/stabilization.test.cjs | 17/17 |
+| Chromium, composants isolés sur données synthétiques | 6/6 |
+| TypeScript frontend | 54 diagnostics initiaux, 0 restant |
+| TypeScript backend | 34 diagnostics initiaux, 22 préexistants dans deux fichiers hors périmètre |
+
+Chromium a exercé la Liste propriétaire et invité, la pagination du Rapport et le lien source, le traitement puis la réouverture d’une note, l’ouverture d’une archive et sa restauration explicite. Le banc temporaire raccorde les composants aux services de test par interception réseau avec contexte de session simulé. Le nettoyage est simulé. Ces essais ne couvrent pas la connexion réelle, la navigation complète de Next.js ou le rendu final des styles. Les tests de non-régression durables sont dans les suites du dépôt.
+
+1. Identifier la version servie et les migrations présentes. Le contrôle TypeScript complet du backend échoue encore. Résoudre séparément les 22 diagnostics hors périmètre avant de valider la compilation stricte de livraison. Aucun contrôle désactivé.
+2. Sur un environnement de recette isolé avec transport simulé, vérifier le schéma historique du Rapport, régénérer le client Prisma et éprouver la migration additive `20261214010000_blocked_reminder_delivery` avant mise en service. Prévoir une sauvegarde et vérifier les volumes avant et après. Examiner les anomalies historiques en lecture seule. Pas de correction automatique du stock.
+3. Vérifier les sessions des anciens clients, la révocation en cours de navigation et le retour aux filtres mémorisés dans l’application complète. Mesurer les temps de réponse des grands arbres et des rapports longs. Contrôler le changement de jour et les périodes relatives. Les événements jamais enregistrés restent absents.
+4. Lors d’une bascule autorisée, arrêter les anciens ordonnanceurs, vérifier le délai `QUICK_NOTES_RETENTION_DAYS` sur toutes les instances, appliquer les migrations requises avant le nouveau backend puis mettre à jour le frontend. Vérifier les relances incertaines avant toute reprise manuelle. L’acceptation par le transport ne prouve pas la réception. Aucun déploiement effectué.

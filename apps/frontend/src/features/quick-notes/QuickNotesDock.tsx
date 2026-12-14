@@ -54,6 +54,8 @@ export function QuickNotesDock() {
       lastCleanup.current=null; setUndo(null); setTreated(false); hideDock(); return;
     }
     if(lastCleanup.current!==user.id){
+      setUndo(null);
+      setTreated(false);
       lastCleanup.current=user.id;
       cleanup();
     }
