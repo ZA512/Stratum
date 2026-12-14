@@ -111,6 +111,8 @@ function archiveBucket(
   );
 }
 
+const PLACEMENTS_TITLE = 'Mes cartes partagées';
+
 @Injectable()
 export class BoardsService {
   private readonly logger = new Logger(BoardsService.name);
@@ -169,7 +171,7 @@ export class BoardsService {
     return {
       id: b.id,
       nodeId: b.nodeId,
-      name: b.node.title,
+      name: scope === 'placements' ? PLACEMENTS_TITLE : b.node.title,
       columns: b.columns.map((column: any) => ({
         id: column.id,
         name: column.name,
@@ -785,8 +787,8 @@ export class BoardsService {
     }
     // Déterminer si le board a des tâches partagées avec d'autres utilisateurs
     // (polling n'est utile que si collaboration active)
-    let isShared = false;
-    if (userId) {
+    let isShared = isOtherPersonalBoard;
+    if (userId && !isOtherPersonalBoard) {
       const sharedCount = await prisma.sharedNodePlacement.count({
         where: {
           columnId: { in: columnIds },
@@ -808,7 +810,8 @@ export class BoardsService {
     const result = {
       id: board.id,
       nodeId: board.nodeId,
-      name: board.node.title,
+      name: isOtherPersonalBoard ? PLACEMENTS_TITLE : board.node.title,
+      placementsOnly: isOtherPersonalBoard,
       isShared,
       columns: board.columns.map((column) => ({
         id: column.id,
@@ -1018,9 +1021,11 @@ export class BoardsService {
         parentId,
         depth: relativeDepth,
         boardId: local ? boardId : (node.column?.board?.id ?? boardId),
-        boardName: local
-          ? boardNode.title
-          : (node.column?.board?.node?.title ?? boardNode.title),
+        boardName: placementsOnly
+          ? PLACEMENTS_TITLE
+          : local
+            ? boardNode.title
+            : (node.column?.board?.node?.title ?? boardNode.title),
         columnId: columnId ?? '',
         columnName: local?.name ?? node.column?.name ?? '',
         columnBehaviorKey:

@@ -53,7 +53,8 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
   const TRANSITION_MS = 520;
   const router = useRouter();
   const params = useParams<{ teamId: string; board?: string[] }>();
-  const { accessToken, initializing } = useAuth();
+  const { accessToken, initializing, user } = useAuth();
+  const userId = user?.id;
   const queryClient = useQueryClient();
   const teamId = params?.teamId ?? null;
   const routeBoardId = params?.board && params.board.length > 0 ? params.board[0] : null;
@@ -82,9 +83,9 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
       if (!accessToken) return null;
       const fetched = await fetchBoardDetail(boardId, accessToken);
       if (fetched) return fetched;
-      return queryClient.getQueryData<Board>(["board", boardId]) ?? null;
+      return queryClient.getQueryData<Board>(["board", boardId, userId]) ?? null;
     },
-    [accessToken, queryClient],
+    [accessToken, queryClient, userId],
   );
 
   useEffect(() => {
@@ -97,7 +98,7 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const root = await queryClient.fetchQuery({
-          queryKey: ["root-board", teamId],
+          queryKey: ["root-board", teamId, userId],
           queryFn: () => fetchRootBoard(teamId, accessToken),
           staleTime: 60_000,
         });
@@ -112,20 +113,20 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [teamId, activeBoardId, initializing, accessToken, queryClient]);
+  }, [teamId, activeBoardId, initializing, accessToken, queryClient, userId]);
 
   const boardQuery = useQuery({
-    queryKey: ["board", activeBoardId],
+    queryKey: ["board", activeBoardId, userId],
     queryFn: () => (activeBoardId ? getBoardDetailCached(activeBoardId) : null),
     enabled: Boolean(activeBoardId && accessToken && !initializing),
     staleTime: 20_000,
   });
 
   const board = boardQuery.data ?? null;
-  const nodeId = board?.nodeId ?? null;
+  const nodeId = board?.placementsOnly ? null : board?.nodeId ?? null;
 
   const breadcrumbQuery = useQuery({
-    queryKey: ["breadcrumb", nodeId],
+    queryKey: ["breadcrumb", nodeId, userId],
     queryFn: () => fetchNodeBreadcrumb(nodeId!, accessToken!),
     enabled: Boolean(nodeId && accessToken),
     staleTime: 20_000,
@@ -144,7 +145,7 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const root = await queryClient.fetchQuery({
-          queryKey: ["root-board", teamId],
+          queryKey: ["root-board", teamId, userId],
           queryFn: () => fetchRootBoard(teamId, accessToken),
           staleTime: 60_000,
         });
@@ -155,7 +156,7 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
         // ignore: will retry on next render cycle
       }
     })();
-  }, [boardQuery.error, activeBoardId, teamId, accessToken, queryClient, router]);
+  }, [boardQuery.error, activeBoardId, teamId, accessToken, queryClient, router, userId]);
 
   const breadcrumb = useMemo(
     () => breadcrumbQuery.data ?? [],
@@ -187,15 +188,15 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
       if (!accessToken) return;
       try {
         const detail = await queryClient.fetchQuery({
-          queryKey: ["board", id],
+          queryKey: ["board", id, userId],
           queryFn: () => getBoardDetailCached(id),
           staleTime: 20_000,
         });
-        const resolved = detail ?? queryClient.getQueryData<Board>(["board", id]);
-        if (!resolved?.nodeId) return;
+        const resolved = detail ?? queryClient.getQueryData<Board>(["board", id, userId]);
+        if (!resolved?.nodeId || resolved.placementsOnly) return;
         await Promise.all([
           queryClient.prefetchQuery({
-            queryKey: ["breadcrumb", resolved.nodeId],
+            queryKey: ["breadcrumb", resolved.nodeId, userId],
             queryFn: () => fetchNodeBreadcrumb(resolved.nodeId, accessToken),
             staleTime: 20_000,
           }),
@@ -204,7 +205,7 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
         /* silent */
       }
     },
-    [accessToken, getBoardDetailCached, queryClient],
+    [accessToken, getBoardDetailCached, queryClient, userId],
   );
 
   useEffect(() => {
@@ -218,18 +219,18 @@ export function BoardDataProvider({ children }: { children: React.ReactNode }) {
 
   const refreshActiveBoard = useCallback(async () => {
     if (!activeBoardId) return;
-    await queryClient.invalidateQueries({ queryKey: ["board", activeBoardId] });
-    await queryClient.refetchQueries({ queryKey: ["board", activeBoardId] });
-    const current = queryClient.getQueryData<Board>(["board", activeBoardId]);
-    if (current?.nodeId) {
+    await queryClient.invalidateQueries({ queryKey: ["board", activeBoardId, userId] });
+    await queryClient.refetchQueries({ queryKey: ["board", activeBoardId, userId] });
+    const current = queryClient.getQueryData<Board>(["board", activeBoardId, userId]);
+    if (current?.nodeId && !current.placementsOnly) {
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["breadcrumb", current.nodeId] }),
+        queryClient.invalidateQueries({ queryKey: ["breadcrumb", current.nodeId, userId] }),
       ]);
       await Promise.all([
-        queryClient.refetchQueries({ queryKey: ["breadcrumb", current.nodeId] }),
+        queryClient.refetchQueries({ queryKey: ["breadcrumb", current.nodeId, userId] }),
       ]);
     }
-  }, [activeBoardId, queryClient]);
+  }, [activeBoardId, queryClient, userId]);
 
   const openChildBoard = useCallback(
     (boardId: string) => {

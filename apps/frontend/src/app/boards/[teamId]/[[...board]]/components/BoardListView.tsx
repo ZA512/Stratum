@@ -1128,7 +1128,7 @@ export function BoardListView({
       try {
         const detail = boardId===rootBoard.id ? rootBoard : await fetchBoardDetail(boardId,accessToken);
         if (!detail) return null;
-        const breadcrumb = await fetchNodeBreadcrumb(detail.nodeId, accessToken);
+        const breadcrumb = detail.placementsOnly ? [] : await fetchNodeBreadcrumb(detail.nodeId, accessToken);
         return {
           board: detail,
           breadcrumb,

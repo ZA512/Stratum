@@ -13,7 +13,14 @@ test('archives open the selected card once in consultation mode', () => {
       cards={[]}
       displayOptions={{}}
       viewMode="archived"
-      archivedNodes={[{ id: 'a', title: 'Dossier clos', lastKnownColumnId: 'removed', lastKnownBehavior: 'BACKLOG' }]}
+      archivedNodes={[
+        {
+          id: 'a',
+          title: 'Dossier clos',
+          lastKnownColumnId: 'removed',
+          lastKnownBehavior: 'BACKLOG',
+        },
+      ]}
       onOpenCardView={view}
       onOpenCardEdit={edit}
     />,
@@ -31,7 +38,10 @@ import {
   normalizeSharedBoardFilters,
 } from '../types/board-filters';
 import { countDue, dueSelection, matchesDates } from './due-selection';
-import { fetchRootBoard } from '@/features/boards/boards-api';
+import {
+  fetchRootBoard,
+  fetchNodeBreadcrumb,
+} from '@/features/boards/boards-api';
 
 vi.mock('@/features/auth/auth-provider', () => ({
   useAuth: () => ({ accessToken: 'test', user: { id: 'me' } }),
@@ -44,7 +54,7 @@ vi.mock('../context/BoardFilterContext', () => ({
 }));
 vi.mock('@/features/boards/boards-api', async (load) => ({
   ...(await load()),
-  fetchNodeBreadcrumb: async () => [],
+  fetchNodeBreadcrumb: vi.fn(async () => []),
   fetchRootBoard: vi.fn(),
 }));
 
@@ -133,4 +143,22 @@ test('date union, DST, open undated cards and explicit DONE', () => {
     normalizeSharedBoardFilters({ hideDone: true, statusValues: ['DONE'] })
       .hideDone,
   ).toBe(false);
+});
+
+test('personal placements never ask for the private parent breadcrumb', async () => {
+  fetchNodeBreadcrumb.mockClear();
+  renderWithProviders(
+    <BoardListView
+      {...props}
+      rootBoard={{ ...props.rootBoard, placementsOnly: true }}
+      dueMode
+      filters={{
+        ...DEFAULT_LIST_FILTERS,
+        contextMode: false,
+        chips: { ...DEFAULT_LIST_FILTERS.chips, ...dueSelection },
+      }}
+    />,
+  );
+  expect(await screen.findByText('Title0')).toBeTruthy();
+  expect(fetchNodeBreadcrumb).not.toHaveBeenCalled();
 });

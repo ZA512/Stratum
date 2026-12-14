@@ -128,6 +128,9 @@ export class BoardWithNodesDto {
   })
   isShared!: boolean;
 
+  @ApiProperty({ example: false })
+  placementsOnly!: boolean;
+
   @ApiProperty({ type: () => BoardGanttDependencyDto, isArray: true })
   dependencies!: BoardGanttDependencyDto[];
 

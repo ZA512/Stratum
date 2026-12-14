@@ -134,6 +134,7 @@ export type Board = {
   nodeId: string;
   name: string;
   columns: BoardColumn[];
+  placementsOnly?: boolean;
   isShared: boolean; // True si le board contient des tâches partagées avec d'autres utilisateurs
   dependencies: BoardGanttDependency[];
   treeNodes: BoardTreeNode[];

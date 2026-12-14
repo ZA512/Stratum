@@ -214,6 +214,17 @@ test('guest can see and restore only a personal placement, not the source archiv
     [mine],
   );
   await nodes.updateNode(mine, { archivedAt: null }, guest.user);
+  await patch(parent, { title: 'Chemin confidentiel' });
+  const guestView = await boards.getBoardWithNodes(root, guest.user);
+  assert.equal(
+    JSON.stringify(guestView).includes('Chemin confidentiel'),
+    false,
+  );
+  assert.equal(guestView.placementsOnly, true);
+  assert.equal((await boards.getBoard(root, guest.user)).name, guestView.name);
+  await assert.rejects(nodes.getBreadcrumb(parent, guest.user), {
+    status: 403,
+  });
   assert.equal((await read(mine)).archivedAt, null);
   assert.deepEqual(
     (await boards.getBoardWithNodes(root, guest.user)).treeNodes.map(
