@@ -1355,9 +1355,9 @@ function TeamBoardPageInner(){
         setArchivedNodes(items);
       }
     } catch {
-      // silently ignore archived tasks refresh errors
+      if(archivedColumnIdRef.current===columnId) toastError(tBoard('alerts.archivedLoadFailed'));
     }
-  }, [board, accessToken]);
+  }, [board, accessToken, toastError, tBoard]);
 
   // Exposer la fonction de rafraichissement via un event custom
   useEffect(() => {

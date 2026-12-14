@@ -46,7 +46,7 @@ export class ActivityController {
     @Query('limit') limit?: string,
   ): Promise<ActivityLogDto[]> {
     const parsedLimit = limit ? parseInt(limit, 10) : 100;
-    return this.activityService.getBoardActivity(boardId, parsedLimit);
+    return this.activityService.getBoardActivity(boardId, user.id, parsedLimit);
   }
 
   @Get('boards/:boardId/stats')
@@ -61,8 +61,10 @@ export class ActivityController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('boardId') boardId: string,
   ): Promise<BoardActivityStatsDto> {
-    const todayCount =
-      await this.activityService.getTodayActivityCount(boardId);
+    const todayCount = await this.activityService.getTodayActivityCount(
+      boardId,
+      user.id,
+    );
     return { todayCount };
   }
 
@@ -144,6 +146,6 @@ export class ActivityController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('nodeId') nodeId: string,
   ): Promise<ActivityLogDto[]> {
-    return this.activityService.getNodeActivity(nodeId);
+    return this.activityService.getNodeActivity(nodeId, user.id);
   }
 }

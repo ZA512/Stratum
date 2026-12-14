@@ -1,4 +1,4 @@
-import { workspaceOwner } from '../boards/board-owner';
+import { workspaceOwner, nodeReadAccess } from '../boards/board-owner';
 import {
   BadRequestException,
   ForbiddenException,
@@ -471,12 +471,18 @@ export class NodesService {
     this.mailLogMaxFiles = this.resolveMailLogMaxFiles();
   }
 
-  async getNode(nodeId: string): Promise<NodeDto> {
+  async getNode(nodeId: string, userId: string): Promise<NodeDto> {
+    const placement = await nodeReadAccess(this.prisma, nodeId, userId);
     const node = await this.prisma.node.findUnique({ where: { id: nodeId } });
     if (!node) {
       throw new NotFoundException();
     }
-    return this.mapNode(node);
+    const result = this.mapNode(node);
+    if (placement?.nodeId === nodeId) {
+      result.archivedAt = placement.archivedAt?.toISOString() ?? null;
+      result.columnId = placement.columnId;
+    }
+    return result;
   }
 
   async createNode(dto: CreateNodeDto, userId: string): Promise<NodeDto> {
@@ -772,6 +778,15 @@ export class NodesService {
         await this.ensureNodeCanEnterDone(tx, child.id);
       }
 
+      if (
+        targetColumn.wipLimit != null &&
+        (await tx.node.count({
+          where: { columnId: targetColumn.id, archivedAt: null },
+        })) >= targetColumn.wipLimit
+      )
+        throw new ConflictException(
+          'Limite WIP atteinte pour la colonne cible',
+        );
       const aggregate = await tx.node.aggregate({
         where: { parentId: parent.id, columnId: targetColumn.id },
         _max: { position: true },
@@ -876,7 +891,7 @@ export class NodesService {
     if (Object.keys(data).length === 0)
       throw new BadRequestException('Aucun champ a mettre a jour');
     await this.prisma.node.update({ where: { id: child.id }, data });
-    return this.getNodeDetail(parent.id);
+    return this.getNodeDetailUsing(this.prisma, parent.id);
   }
 
   async moveChildNode(
@@ -1375,7 +1390,7 @@ export class NodesService {
           data: { position: i },
         });
       }
-      return this.getNodeDetail(parent.id);
+      return this.getNodeDetailUsing(this.prisma, parent.id);
     });
   }
 
@@ -2590,6 +2605,7 @@ export class NodesService {
               ? ActivityType.KANBAN_SOFT_DELETED
               : ActivityType.KANBAN_RESTORED,
             dto.archivedAt ? { archivedAt: dto.archivedAt } : undefined,
+            { skipCanonicalEvent: true },
           ),
         );
       } else {
@@ -2615,6 +2631,7 @@ export class NodesService {
                 ? ActivityType.KANBAN_SOFT_DELETED
                 : ActivityType.KANBAN_RESTORED,
               nowArchived ? { archivedAt: dto.archivedAt } : undefined,
+              { skipCanonicalEvent: true },
             ),
           );
         }
@@ -2924,6 +2941,7 @@ export class NodesService {
             columnId: targetColumn.id,
             columnName: targetColumn.name,
           },
+          { skipCanonicalEvent: true },
         );
 
         return this.mapNode(updated as unknown as NodeModel);
@@ -3043,8 +3061,17 @@ export class NodesService {
 
   // promoteToComplex legacy supprimé
 
-  async getNodeDetail(nodeId: string): Promise<NodeDetailDto> {
-    return this.getNodeDetailUsing(this.prisma, nodeId);
+  async getNodeDetail(nodeId: string, userId: string): Promise<NodeDetailDto> {
+    const placement = await nodeReadAccess(this.prisma, nodeId, userId);
+    const result = await this.getNodeDetailUsing(this.prisma, nodeId);
+    if (placement?.nodeId === nodeId) {
+      result.archivedAt = placement.archivedAt?.toISOString() ?? null;
+      result.columnId = placement.columnId;
+      result.columnBoardId = placement.column.boardId;
+      result.doneArchiveAfterDays = null;
+      result.doneArchiveScheduledAt = null;
+    }
+    return result;
   }
 
   private async getNodeDetailUsing(
@@ -3069,6 +3096,7 @@ export class NodesService {
           },
         },
         children: {
+          where: { archivedAt: null },
           select: {
             id: true,
             title: true,
@@ -3826,11 +3854,16 @@ export class NodesService {
     }
     return undefined;
   }
-  async getNodeSummary(nodeId: string): Promise<NodeSummaryOnlyDto> {
+  async getNodeSummary(
+    nodeId: string,
+    userId: string,
+  ): Promise<NodeSummaryOnlyDto> {
+    await nodeReadAccess(this.prisma, nodeId, userId);
     const node = await this.prisma.node.findUnique({
       where: { id: nodeId },
       include: {
         children: {
+          where: { archivedAt: null },
           select: {
             id: true,
             column: { select: { behavior: { select: { key: true } } } },
@@ -3869,7 +3902,7 @@ export class NodesService {
       select: { id: true, teamId: true, path: true },
     });
     if (!node) throw new NotFoundException();
-    await this.ensureUserCanWrite(node.teamId, userId);
+    await nodeReadAccess(this.prisma, nodeId, userId);
 
     const directChildren = await this.prisma.node.findMany({
       where: { parentId: node.id },
@@ -3932,7 +3965,7 @@ export class NodesService {
   ): Promise<NodeShareSummaryDto> {
     const node = await this.prisma.node.findUnique({ where: { id: nodeId } });
     if (!node) throw new NotFoundException();
-    await this.ensureUserCanWrite(node.teamId, userId);
+    await nodeReadAccess(this.prisma, nodeId, userId);
     return this.buildNodeShareSummary(node, userId);
   }
 
@@ -4810,7 +4843,7 @@ export class NodesService {
       },
     });
     if (!node) throw new NotFoundException();
-    await this.ensureUserCanWrite(node.teamId, userId);
+    await nodeReadAccess(this.prisma, nodeId, userId);
     return this.mapCommentRecords(
       this.prisma,
       node.comments as unknown as Array<{
@@ -5144,6 +5177,8 @@ export class NodesService {
     const parent = await this.prisma.node.findUniqueOrThrow({
       where: { id: nodeId },
     });
+    if (!userId) throw new ForbiddenException();
+    await nodeReadAccess(this.prisma, nodeId, userId);
     const owner = await workspaceOwner(this.prisma, parent);
     if (owner && owner !== userId) return [];
     const rawBoards = await this.prisma.board.findMany({
@@ -5171,6 +5206,8 @@ export class NodesService {
     nodeId: string,
     userId?: string,
   ): Promise<NodeBreadcrumbDto> {
+    if (!userId) throw new ForbiddenException();
+    const placement = await nodeReadAccess(this.prisma, nodeId, userId);
     const current = await this.prisma.node.findUnique({
       where: { id: nodeId },
       select: {
@@ -5191,7 +5228,7 @@ export class NodesService {
     while (cursor) {
       chain.push(cursor);
 
-      if (!cursor.parentId) {
+      if (!cursor.parentId || cursor.id === placement?.nodeId) {
         break;
       }
 
@@ -5232,6 +5269,7 @@ export class NodesService {
       const userPersonalBoard = await this.prisma.board.findFirst({
         where: {
           isPersonal: true,
+          node: { parentId: null },
           ownerUserId: userId,
         },
         select: { id: true },

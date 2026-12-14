@@ -72,14 +72,19 @@ export class NodesController {
   }
 
   @Get(':nodeId')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary:
       'Récupère un noeud (tâche). Si des sous-tâches existent, un board implicite peut être associé.',
   })
   @ApiParam({ name: 'nodeId', example: 'node_123' })
   @ApiOkResponse({ type: NodeDto })
-  getNode(@Param('nodeId') nodeId: string): Promise<NodeDto> {
-    return this.nodesService.getNode(nodeId);
+  getNode(
+    @Param('nodeId') nodeId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<NodeDto> {
+    return this.nodesService.getNode(nodeId, user.id);
   }
 
   @Get(':nodeId/breadcrumb')
@@ -137,8 +142,11 @@ export class NodesController {
   })
   @ApiParam({ name: 'nodeId', example: 'node_123' })
   @ApiOkResponse({ type: NodeDetailDto })
-  getNodeDetail(@Param('nodeId') nodeId: string): Promise<NodeDetailDto> {
-    return this.nodesService.getNodeDetail(nodeId);
+  getNodeDetail(
+    @Param('nodeId') nodeId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<NodeDetailDto> {
+    return this.nodesService.getNodeDetail(nodeId, user.id);
   }
 
   @Get(':nodeId/summary')
@@ -149,8 +157,11 @@ export class NodesController {
   })
   @ApiParam({ name: 'nodeId', example: 'node_123' })
   @ApiOkResponse({ type: NodeSummaryOnlyDto })
-  getNodeSummary(@Param('nodeId') nodeId: string): Promise<NodeSummaryOnlyDto> {
-    return this.nodesService.getNodeSummary(nodeId);
+  getNodeSummary(
+    @Param('nodeId') nodeId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<NodeSummaryOnlyDto> {
+    return this.nodesService.getNodeSummary(nodeId, user.id);
   }
 
   @Get(':nodeId/delete-preview')

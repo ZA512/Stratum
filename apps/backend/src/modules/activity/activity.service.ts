@@ -1,4 +1,4 @@
-import { workspaceOwner } from '../boards/board-owner';
+import { workspaceOwner, nodeReadAccess } from '../boards/board-owner';
 import {
   BadRequestException,
   ForbiddenException,
@@ -122,12 +122,14 @@ export class ActivityService {
    */
   async getBoardActivity(
     boardId: string,
+    userId: string,
     limit = 100,
   ): Promise<ActivityLogEntry[]> {
     // Récupérer tous les nodeIds du board
     const board = await this.prisma.board.findUnique({
       where: { id: boardId },
       include: {
+        node: { select: { teamId: true, path: true, workspaceId: true } },
         columns: {
           include: {
             nodes: {
@@ -142,6 +144,7 @@ export class ActivityService {
       return [];
     }
 
+    await this.ensureUserCanReadBoard(board, userId);
     const nodeIds = board.columns.flatMap((col) =>
       col.nodes.map((node) => node.id),
     );
@@ -190,7 +193,11 @@ export class ActivityService {
   /**
    * Récupère les logs d'activité pour une tâche spécifique
    */
-  async getNodeActivity(nodeId: string): Promise<ActivityLogEntry[]> {
+  async getNodeActivity(
+    nodeId: string,
+    userId: string,
+  ): Promise<ActivityLogEntry[]> {
+    await nodeReadAccess(this.prisma, nodeId, userId);
     const logs = await this.prisma.activityLog.findMany({
       where: { nodeId },
       include: {
@@ -227,10 +234,14 @@ export class ActivityService {
   /**
    * Compte les logs d'aujourd'hui pour un board
    */
-  async getTodayActivityCount(boardId: string): Promise<number> {
+  async getTodayActivityCount(
+    boardId: string,
+    userId: string,
+  ): Promise<number> {
     const board = await this.prisma.board.findUnique({
       where: { id: boardId },
       include: {
+        node: { select: { teamId: true, path: true, workspaceId: true } },
         columns: {
           include: {
             nodes: {
@@ -245,6 +256,7 @@ export class ActivityService {
       return 0;
     }
 
+    await this.ensureUserCanReadBoard(board, userId);
     const nodeIds = board.columns.flatMap((col) =>
       col.nodes.map((node) => node.id),
     );
@@ -650,6 +662,7 @@ export class ActivityService {
         teamId: board.node.teamId,
         userId,
         status: MembershipStatus.ACTIVE,
+        team: { isPersonal: false },
       },
       select: { id: true },
     });

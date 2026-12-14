@@ -33,7 +33,17 @@ export const TaskDrawerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const cacheRef = useRef<Map<string, { detail: NodeDetail; fetchedAt: number }>>(new Map());
   const currentReqRef = useRef<string | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
+  const generation = useRef(0);
+
+  useEffect(()=>{
+    generation.current++;
+    currentReqRef.current=null;
+    cacheRef.current.clear();
+    setDetail(null);
+    setOpenedNodeId(null);
+    setLoading(false);
+  },[user?.id]);
 
   const TTL = 60_000; // 60s
   const MAX_CACHE_ENTRIES = 50;
@@ -55,50 +65,39 @@ export const TaskDrawerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const load = useCallback(async (nodeId: string, opts: { background?: boolean } = {}) => {
     if (!accessToken) return;
-    const cached = cacheRef.current.get(nodeId);
-    const now = Date.now();
-    if (cached && now - cached.fetchedAt < TTL && !opts.background) {
-      setDetail(cached.detail);
-      return;
-    }
+    const epoch = generation.current;
     if (!opts.background) {
+      currentReqRef.current=nodeId;
       setLoading(true);
       setError(null);
     }
-    currentReqRef.current = nodeId;
     try {
       const data = await fetchNodeDetail(nodeId, accessToken);
+      if (epoch!==generation.current) return;
       evictCache();
       cacheRef.current.set(nodeId, { detail: data, fetchedAt: Date.now() });
       if (currentReqRef.current === nodeId) {
-        if (!opts.background) setDetail(data);
-      }
-      if (opts.background && openedNodeId === nodeId) {
-        // refresh visible
+        setError(null);
         setDetail(data);
       }
     } catch (e) {
-      if (!opts.background) {
-        const msg = e instanceof Error ? e.message : 'Erreur de chargement';
-        setError(msg);
+      if (epoch===generation.current && currentReqRef.current === nodeId) {
+        cacheRef.current.delete(nodeId);
+        setDetail(null);
+        setError(e instanceof Error ? e.message : 'Erreur de chargement');
       }
     } finally {
-      if (!opts.background) setLoading(false);
+      if (!opts.background && currentReqRef.current===nodeId && epoch===generation.current) setLoading(false);
     }
-  }, [accessToken, openedNodeId, evictCache]);
+  }, [accessToken, evictCache]);
 
   const open = useCallback((nodeId: string, nextMode: TaskDrawerMode = 'edit') => {
+    generation.current++;
     setMode(nextMode);
     setOpenedNodeId(nodeId);
-    const cached = cacheRef.current.get(nodeId);
-    if (cached) {
-      setDetail(cached.detail);
-      // background refresh
-      void load(nodeId, { background: true });
-    } else {
-      setDetail(null);
-      void load(nodeId);
-    }
+    // Revalidate access and the placement's current archive state before rendering.
+    setDetail(null);
+    void load(nodeId);
   }, [load]);
 
   const openView = useCallback((nodeId: string) => {
@@ -110,6 +109,8 @@ export const TaskDrawerProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [open]);
 
   const close = useCallback(() => {
+    currentReqRef.current=null;
+    generation.current++;
     setOpenedNodeId(null);
     setMode('edit');
     setDetail(null);

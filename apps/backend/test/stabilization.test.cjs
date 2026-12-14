@@ -225,10 +225,10 @@ test('guest can see and restore only a personal placement, not the source archiv
   await assert.rejects(boards.listArchivedNodes(root, col, guest.user), {
     status: 403,
   });
-  assert.deepEqual(
-    (await boards.getBoardWithNodes(root, guest.user)).treeNodes,
-    [],
-  );
+  await assert.rejects(boards.getBoardWithNodes(root, guest.user), {
+    status: 403,
+  });
+  await assert.rejects(boards.getBoard(root, guest.user), { status: 403 });
 });
 test('concurrent ticks, identical save, failure and retry only for rejected recipients', async () => {
   const { nodes, user, mail, parent, move, child } = await fixture();
@@ -249,9 +249,11 @@ test('concurrent ticks, identical save, failure and retry only for rejected reci
     return to[0].email.startsWith('fail') ? 'skipped' : 'accepted';
   };
   const t = new Date();
+  const second = service('nodes', mail, activity, log);
+  second.writeMailLog = async () => {};
   await Promise.all([
     nodes.runWorkflowAutomation(t),
-    nodes.runWorkflowAutomation(t),
+    second.runWorkflowAutomation(t),
   ]);
   assert.equal(sent.length, 2);
   assert.equal((await read(id)).blockedReminderLastSentAt, null);
@@ -294,7 +296,7 @@ test('an uncertain outcome is visible and never automatically replayed', async (
   await nodes.runWorkflowAutomation(new Date());
   await nodes.runWorkflowAutomation(date(4));
   assert.equal(
-    (await nodes.getNodeDetail(id)).blockedReminderStatus,
+    (await nodes.getNodeDetail(id, user)).blockedReminderStatus,
     'unknown',
   );
   assert.equal((await read(id)).blockedReminderLastSentAt, null);
@@ -414,4 +416,124 @@ test('child creation and checkbox transitions each have one canonical event', as
   const events = result.items.filter((e) => e.nodeId === id);
   assert.equal(events.filter((e) => e.eventType === 'NODE_CREATED').length, 1);
   assert.equal(events.filter((e) => e.eventType === 'NODE_MOVED').length, 3);
+});
+test('direct card reads require personal access, inherited sharing or legacy membership', async () => {
+  const { nodes, user, parent, child, column, root } = await fixture(),
+    other = await fixture();
+  const p = await child(),
+    id = await child(p);
+  const col = await column(parent, 'BACKLOG');
+  await assert.rejects(nodes.getNode(id, other.user), { status: 403 });
+  await assert.rejects(nodes.getNodeDetail(id, other.user), { status: 403 });
+  await assert.rejects(nodes.getNodeSummary(id, other.user), { status: 403 });
+  await assert.rejects(activity.getNodeActivity(id, other.user), {
+    status: 403,
+  });
+  assert.equal((await nodes.getNode(id, user)).id, id);
+  const placement = await db.sharedNodePlacement.create({
+    data: {
+      nodeId: p,
+      userId: other.user,
+      columnId: col,
+      archivedAt: new Date(),
+    },
+  });
+  assert.ok((await nodes.getNodeDetail(p, other.user)).archivedAt);
+  assert.equal((await nodes.getNodeDetail(p, user)).archivedAt, null);
+  await nodes.updateNode(p, { archivedAt: null }, other.user);
+  assert.equal((await nodes.getNodeDetail(id, other.user)).id, id);
+  await nodes.updateNode(id, { archivedAt: new Date().toISOString() }, user);
+  await assert.rejects(nodes.getNodeDetail(id, other.user), { status: 403 });
+  await db.sharedNodePlacement.delete({ where: { id: placement.id } });
+  await assert.rejects(nodes.getNodeDetail(p, other.user), { status: 403 });
+  await db.board.update({
+    where: { id: root },
+    data: { isPersonal: false, ownerUserId: null },
+  });
+  await db.team.update({
+    where: { id: (await read(p)).teamId },
+    data: { isPersonal: false },
+  });
+  await db.board.update({
+    where: { nodeId: p },
+    data: { isPersonal: false, ownerUserId: null },
+  });
+  assert.equal((await nodes.getNodeDetail(p, user)).id, p);
+  await assert.rejects(nodes.getNodeDetail(p, other.user), { status: 403 });
+});
+test('checkbox enforces WIP and archive transitions are counted once', async () => {
+  const { nodes, user, parent, child, column, root } = await fixture();
+  const a = await child(),
+    b = await child();
+  await db.column.update({
+    where: { id: await column(parent, 'DONE') },
+    data: { wipLimit: 1 },
+  });
+  await nodes.toggleChildDone(parent, a, user);
+  await assert.rejects(nodes.toggleChildDone(parent, b, user), { status: 409 });
+  await nodes.updateNode(a, { archivedAt: new Date().toISOString() }, user);
+  await nodes.restoreNode(a, user);
+  const report = await activity.getBoardReport(root, user, {});
+  assert.equal(report.summary.cardsArchived, 1);
+  assert.equal(report.summary.cardsRestored, 1);
+});
+test('Nest card and report HTTP routes enforce the current session', async () => {
+  const { Test } = require('@nestjs/testing');
+  const { JwtService } = require('@nestjs/jwt');
+  const { Strategy, ExtractJwt } = require('passport-jwt');
+  const passport = require('passport');
+  const request = require('supertest');
+  const {
+    NodesController,
+  } = require('../src/modules/nodes/nodes.controller.ts');
+  const {
+    ActivityController,
+  } = require('../src/modules/activity/activity.controller.ts');
+  const { nodes, user, child, root } = await fixture(),
+    other = await fixture();
+  const id = await child();
+  const secret = randomUUID();
+  const jwt = new JwtService({ secret });
+  passport.use(
+    'jwt',
+    new Strategy(
+      {
+        secretOrKey: secret,
+        jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      },
+      (payload, done) => done(null, { id: payload.sub }),
+    ),
+  );
+  const mod = await Test.createTestingModule({
+    controllers: [NodesController, ActivityController],
+    providers: [
+      { provide: nodes.constructor, useValue: nodes },
+      { provide: activity.constructor, useValue: activity },
+    ],
+  }).compile();
+  const app = mod.createNestApplication({ logger: false });
+  try {
+    await app.init();
+    const http = request(app.getHttpServer());
+    for (const url of [
+      '/nodes/' + id,
+      '/nodes/' + id + '/detail',
+      '/nodes/' + id + '/summary',
+      '/activity/nodes/' + id,
+      '/activity/boards/' + root + '/report',
+    ]) {
+      await http.get(url).expect(401);
+      await http
+        .get(url)
+        .auth(jwt.sign({ sub: other.user }), { type: 'bearer' })
+        .expect(403);
+      await http
+        .get(url)
+        .auth(jwt.sign({ sub: user }), { type: 'bearer' })
+        .expect(200);
+    }
+  } finally {
+    await app.close();
+    passport.unuse('jwt');
+  }
 });

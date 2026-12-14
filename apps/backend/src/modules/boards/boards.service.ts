@@ -1,4 +1,4 @@
-import { boardOwner } from './board-owner';
+import { boardReadScope, boardOwner } from './board-owner';
 import {
   BadRequestException,
   ForbiddenException,
@@ -127,8 +127,7 @@ export class BoardsService {
     };
   }
 
-  async getBoard(boardId: string, _userId?: string): Promise<BoardDto> {
-    void _userId;
+  async getBoard(boardId: string, userId?: string): Promise<BoardDto> {
     const prisma = this.prisma;
     const board = await prisma.board.findUnique({
       where: { id: boardId },
@@ -136,6 +135,7 @@ export class BoardsService {
         node: {
           select: {
             id: true,
+            teamId: true,
             title: true,
           },
         },
@@ -150,8 +150,8 @@ export class BoardsService {
       throw new NotFoundException();
     }
 
-    // Auto-réparation: persister les settings par défaut si absents.
-    await this.repairMissingColumnSettings(board.columns);
+    const scope = await boardReadScope(prisma, board, userId);
+    if (scope === 'full') await this.repairMissingColumnSettings(board.columns);
 
     const b: any = board;
     return {
@@ -202,8 +202,8 @@ export class BoardsService {
       throw new NotFoundException();
     }
 
-    // Auto-réparation: persister les settings par défaut si absents.
-    await this.repairMissingColumnSettings(board.columns);
+    const scope = await boardReadScope(prisma, board, userId);
+    if (scope === 'full') await this.repairMissingColumnSettings(board.columns);
 
     // Préparation typée plutôt que cast any pour éviter retours unsafe
     const columnIds = board.columns.map((column) => column.id);
@@ -267,47 +267,50 @@ export class BoardsService {
     }
 
     // Charger les tâches appartenant directement au board
-    const rawNodes = await prisma.node.findMany({
-      where: {
-        archivedAt: null,
-        columnId: { in: columnIds },
-      },
-      orderBy: { position: 'asc' },
-      select: {
-        id: true,
-        title: true,
-        columnId: true,
-        position: true,
-        parentId: true,
-        dueAt: true,
-        updatedAt: true,
-        shortId: true,
-        description: true,
-        effort: true,
-        priority: true,
-        blockedReminderIntervalDays: true,
-        blockedExpectedUnblockAt: true,
-        blockedSince: true,
-        tags: true,
-        metadata: true,
-        statusMetadata: true,
-        progress: true,
-        teamId: true,
-        createdById: true,
-        assignments: {
-          select: {
-            role: true,
-            user: {
-              select: {
-                id: true,
-                displayName: true,
-                avatarUrl: true,
+    const rawNodes =
+      scope === 'placements'
+        ? []
+        : await prisma.node.findMany({
+            where: {
+              archivedAt: null,
+              columnId: { in: columnIds },
+            },
+            orderBy: { position: 'asc' },
+            select: {
+              id: true,
+              title: true,
+              columnId: true,
+              position: true,
+              parentId: true,
+              dueAt: true,
+              updatedAt: true,
+              shortId: true,
+              description: true,
+              effort: true,
+              priority: true,
+              blockedReminderIntervalDays: true,
+              blockedExpectedUnblockAt: true,
+              blockedSince: true,
+              tags: true,
+              metadata: true,
+              statusMetadata: true,
+              progress: true,
+              teamId: true,
+              createdById: true,
+              assignments: {
+                select: {
+                  role: true,
+                  user: {
+                    select: {
+                      id: true,
+                      displayName: true,
+                      avatarUrl: true,
+                    },
+                  },
+                },
               },
             },
-          },
-        },
-      },
-    });
+          });
 
     // Fusionner les tâches du board avec les tâches partagées placées
     const sharedNodeIds = new Set(sharedPlacements.map((p) => p.nodeId));
@@ -315,8 +318,7 @@ export class BoardsService {
 
     // IMPORTANT: Si c'est un board personnel d'un autre utilisateur,
     // on ne charge QUE les tâches avec SharedNodePlacement
-    const owner = await boardOwner(prisma, board);
-    const isOtherPersonalBoard = Boolean(owner && owner !== userId);
+    const isOtherPersonalBoard = scope === 'placements';
 
     if (isOtherPersonalBoard) {
       // Sur le board personnel d'Alice, Bob ne voit QUE les tâches avec placement
@@ -461,7 +463,7 @@ export class BoardsService {
     if (nodes.length > 0) {
       const nodeIds = nodes.map((n) => n.id as string);
       const children = await prisma.node.findMany({
-        where: { parentId: { in: nodeIds } },
+        where: { parentId: { in: nodeIds }, archivedAt: null },
         select: {
           parentId: true,
           column: { select: { behavior: { select: { key: true } } } },
@@ -756,6 +758,7 @@ export class BoardsService {
           userId,
           columnId: { in: columnIds },
           archivedAt: { not: null },
+          node: { archivedAt: null },
         },
         select: { columnId: true },
       });
@@ -1120,7 +1123,12 @@ export class BoardsService {
     }
 
     const placements = await prisma.sharedNodePlacement.findMany({
-      where: { userId, columnId, archivedAt: { not: null } },
+      where: {
+        userId,
+        columnId,
+        archivedAt: { not: null },
+        node: { archivedAt: null },
+      },
       select: {
         archivedAt: true,
         node: { select: { id: true, title: true, shortId: true, dueAt: true } },
